@@ -1,0 +1,85 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>目的地 - 旅行方案智能规划</title>
+    <link rel="stylesheet" href="css/style.css">
+</head>
+
+<body>
+    <div class="container">
+        <div class="page-title">选择目的地</div>
+        <div class="page-sub">先选一个城市，平台会根据你的日期、人数、预算和偏好生成逐日行程。</div>
+
+        <div class="filters">
+            <input type="text" id="kw" placeholder="按城市名 / 标签筛选，例如：成都、历史">
+            <button class="btn" id="btn-search">筛选</button>
+            <button class="btn ghost" id="btn-reset">重置</button>
+        </div>
+
+        <div id="list" class="city-grid">
+            <div class="loading">加载中…</div>
+        </div>
+    </div>
+
+    <script src="js/app.js"></script>
+    <script>
+        let allCities = [];
+
+        async function loadCities() {
+            const box = document.getElementById('list');
+            try {
+                allCities = await api('/api/cities');
+                render(allCities);
+            } catch (e) {
+                box.innerHTML = '<div class="empty">加载失败：' + escapeHtml(e.message) + '</div>';
+            }
+        }
+
+        function render(list) {
+            const box = document.getElementById('list');
+            if (!list.length) {
+                box.innerHTML = '<div class="empty">没有匹配的城市</div>';
+                return;
+            }
+            box.innerHTML = list.map(c => `
+                <div class="city-card" onclick="location.href='city.html?id=${c.id}'">
+                    <h3>${escapeHtml(c.name)}</h3>
+                    <div class="intro">${escapeHtml(c.intro || '')}</div>
+                    <div class="meta">${escapeHtml(c.province || '')} ·
+                        适合：${escapeHtml(c.season || '四季')}</div>
+                </div>
+            `).join('');
+        }
+
+        function doFilter() {
+            const kw = document.getElementById('kw').value.trim();
+            if (!kw) {
+                render(allCities);
+                return;
+            }
+            const hit = allCities.filter(c =>
+                (c.name || '').includes(kw) ||
+                (c.tags || '').includes(kw) ||
+                (c.intro || '').includes(kw)
+            );
+            render(hit);
+        }
+
+        document.getElementById('btn-search').onclick = doFilter;
+        document.getElementById('btn-reset').onclick = () => {
+            document.getElementById('kw').value = '';
+            render(allCities);
+        };
+        document.getElementById('kw').addEventListener('keydown', e => {
+            if (e.key === 'Enter') doFilter();
+        });
+
+        renderNav();
+        loadCities();
+    </script>
+</body>
+
+</html>

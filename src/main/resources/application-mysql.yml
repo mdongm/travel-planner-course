@@ -1,0 +1,30 @@
+# MySQL 数据库配置（可选）
+#
+# 默认用的是 H2 文件库，什么都不用装。要用 MySQL 时：
+#   1) 先在 MySQL 里建库：把 sql/mysql-init.sql 里的语句执行一次
+#   2) 把下面的 password 改成你自己的 MySQL 密码
+#   3) 启动时加参数：--spring.profiles.active=mysql
+#      用命令行跑 jar 的写法：
+#      java -jar target/travel-planner-1.0.0.jar --spring.profiles.active=mysql
+#
+# 表结构会自动创建（程序启动时执行 sql/schema.sql），不用手动建表。
+
+spring:
+  datasource:
+    # useSSL=false 去掉新版驱动的 SSL 警告；serverTimezone 避免时间相差 8 小时
+    url: jdbc:mysql://localhost:3306/travel_planner?useSSL=false&serverTimezone=Asia/Shanghai&characterEncoding=utf8mb4&allowPublicKeyRetrieval=true
+    username: root
+    # ↓↓↓ 改成你自己的 MySQL 密码 ↓↓↓
+    password: 123456
+    driver-class-name: com.mysql.cj.jdbc.Driver
+
+  sql:
+    init:
+      # 每次启动都执行一遍 schema.sql；里面全是 CREATE TABLE IF NOT EXISTS，重复执行不会丢数据
+      mode: always
+      schema-locations: classpath:sql/schema.sql
+
+  # MySQL 模式下不需要 H2 控制台
+  h2:
+    console:
+      enabled: false

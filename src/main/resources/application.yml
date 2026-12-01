@@ -1,0 +1,89 @@
+# ============================================================
+# 旅行方案智能规划平台 - 应用配置
+# 改数据库地址/端口都在这里改，改完重启生效。
+# ============================================================
+
+server:
+  port: 8080
+  servlet:
+    session:
+      timeout: 120m          # 会话 120 分钟不操作就退出
+      cookie:
+        http-only: true      # 禁止 JS 读取 Cookie，防 XSS 偷会话
+
+spring:
+  application:
+    name: travel-planner
+
+  # ---------- 数据库：H2 文件库，免安装，数据存在项目下 data/ 目录 ----------
+  datasource:
+    # MODE=MySQL 让 H2 支持 MySQL 语法，方便以后直接换成 MySQL
+    url: jdbc:h2:file:./data/travel;MODE=MySQL;DATABASE_TO_LOWER=TRUE
+    driver-class-name: org.h2.Driver
+    username: sa
+    password:
+    hikari:
+      maximum-pool-size: 10
+      minimum-idle: 2
+
+  # 换成 MySQL 8.0 时，把上面 datasource 整段替换成下面的内容即可：
+  # datasource:
+  #   url: jdbc:mysql://localhost:3306/travel_planner?useSSL=false&serverTimezone=Asia/Shanghai&characterEncoding=utf8mb4
+  #   driver-class-name: com.mysql.cj.jdbc.Driver
+  #   username: root
+  #   password: 你的密码
+  # 同时在 pom.xml 里加上 mysql-connector-j 依赖。
+
+  # 启动时自动执行建表脚本（IF NOT EXISTS，重复执行不会报错）
+  sql:
+    init:
+      mode: always
+      schema-locations: classpath:sql/schema.sql
+      encoding: UTF-8
+
+  # H2 控制台，浏览器访问 http://localhost:8080/h2-console 可以直接看表
+  # 正式部署时把 enabled 改成 false
+  h2:
+    console:
+      enabled: true
+      path: /h2-console
+
+  servlet:
+    multipart:
+      max-file-size: 5MB
+      max-request-size: 10MB
+
+  jackson:
+    date-format: yyyy-MM-dd HH:mm:ss
+    time-zone: Asia/Shanghai
+    default-property-inclusion: always
+
+  web:
+    resources:
+      # 静态页面放在 src/main/resources/static 下
+      static-locations: classpath:/static/
+
+# ---------- 本项目的自定义配置 ----------
+app:
+  # 上传文件保存目录（相对项目根目录）
+  upload-dir: ./uploads
+  # 演示模式：没有配置外部密钥时，天气/地图走「明确标注的演示数据」
+  demo-mode: true
+  # 天气接口：优先用国内天气网免费接口，失败再试 Open-Meteo
+  weather:
+    base-url: https://api.open-meteo.com/v1/forecast
+    enabled: true
+    # 每天最多对外调用几次（模块 10 的调用额度管理），超了当天改用演示文案
+    daily-limit: 200
+  # 地图：默认用页面内自绘地图，不依赖任何 key
+  map:
+    provider: local
+  # 是否允许访客注册
+  allow-register: true
+
+# 日志：把 SQL 打出来，方便调试；上线时把 debug 删掉
+logging:
+  level:
+    root: info
+    com.travel: debug
+    org.springframework.jdbc.core: info

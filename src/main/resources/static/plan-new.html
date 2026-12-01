@@ -1,0 +1,250 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>做规划 - 旅行方案智能规划</title>
+    <link rel="stylesheet" href="css/style.css">
+</head>
+
+<body>
+    <div class="container">
+        <div class="page-title">生成行程方案</div>
+        <div class="page-sub">填写需求后，系统会按偏好打分、按距离排序、排出每天的时间轴，并给出预算分配。</div>
+
+        <div class="card" style="max-width:720px">
+            <form id="form-gen">
+                <div class="row">
+                    <div class="col form-item">
+                        <label>目的地</label>
+                        <select id="city"></select>
+                    </div>
+                    <div class="col form-item">
+                        <label>出发地</label>
+                        <input type="text" id="fromCity" maxlength="30" placeholder="比如：成都、北京">
+                    </div>
+                </div>
+
+                <div class="row">
+                    <div class="col form-item">
+                        <label>出发日期</label>
+                        <input type="date" id="startDate" required>
+                    </div>
+                    <div class="col form-item">
+                        <label>天数</label>
+                        <input type="number" id="days" min="1" max="15" value="3" required>
+                    </div>
+                    <div class="col form-item">
+                        <label>人数</label>
+                        <input type="number" id="people" min="1" max="20" value="2" required>
+                    </div>
+                </div>
+
+                <div class="row">
+                    <div class="col form-item">
+                        <label>总预算（元）</label>
+                        <input type="number" id="budgetTotal" min="0" step="100" value="3000" required>
+                    </div>
+                    <div class="col form-item">
+                        <label>行程节奏</label>
+                        <select id="pace">
+                            <option value="轻松">轻松（每天 2 个景点）</option>
+                            <option value="标准" selected>标准（每天 3 个景点）</option>
+                            <option value="紧凑">紧凑（每天 4 个景点）</option>
+                        </select>
+                    </div>
+                </div>
+
+                <div class="form-item">
+                    <label>偏好（可多选，会参与景点打分）</label>
+                    <div id="tag-box"></div>
+                </div>
+
+                <div id="login-hint" class="tip info" style="display:none">
+                    生成行程要先登录，填好的内容点完登录回来还在。
+                    <a href="login.html?from=%2Fplan-new.html">去登录</a>
+                </div>
+
+                <button class="btn" type="submit" id="btn-gen" style="width:100%">生成行程</button>
+            </form>
+        </div>
+
+        <div id="result"></div>
+    </div>
+
+    <script src="js/app.js"></script>
+    <script>
+        // 偏好标签固定这几类，和任务书里的"兴趣标签"对应
+        const PREF_TAGS = ['自然风光', '人文历史', '亲子', '美食', '购物', '摄影', '夜生活'];
+        let selectedTags = [];
+
+        function renderTagBox() {
+            const box = document.getElementById('tag-box');
+            box.innerHTML = PREF_TAGS.map(t =>
+                `<span class="tag ${selectedTags.includes(t) ? 'on' : ''}" data-t="${t}">${t}</span>`
+            ).join('');
+            box.querySelectorAll('.tag').forEach(el => {
+                el.onclick = () => {
+                    const t = el.dataset.t;
+                    const i = selectedTags.indexOf(t);
+                    if (i >= 0) selectedTags.splice(i, 1); else selectedTags.push(t);
+                    renderTagBox();
+                };
+            });
+        }
+
+        async function loadCities() {
+            const sel = document.getElementById('city');
+            try {
+                const list = await api('/api/cities');
+                sel.innerHTML = list.map(c =>
+                    `<option value="${c.id}">${escapeHtml(c.name)}</option>`
+                ).join('');
+                // 从 city.html 点进来时带上 cityId
+                const want = query('cityId');
+                if (want) sel.value = want;
+                // 上次填过、但登录状态失效被踢去登录页的，这里把内容填回来
+                restoreForm();
+            } catch (e) {
+                sel.innerHTML = '<option value="">城市加载失败</option>';
+            }
+        }
+
+        // 表单暂存：登录页跳回来以后不用重新填一遍
+        const FORM_KEY = 'travel-plan-new-form';
+
+        function saveForm() {
+            const f = {
+                cityId: document.getElementById('city').value,
+                startDate: document.getElementById('startDate').value,
+                days: document.getElementById('days').value,
+                people: document.getElementById('people').value,
+                budgetTotal: document.getElementById('budgetTotal').value,
+                pace: document.getElementById('pace').value,
+                tags: selectedTags
+            };
+            try { sessionStorage.setItem(FORM_KEY, JSON.stringify(f)); } catch (e) { /* 隐私模式忽略 */ }
+        }
+
+        function restoreForm() {
+            let raw = null;
+            try { raw = sessionStorage.getItem(FORM_KEY); } catch (e) { return; }
+            if (!raw) return;
+            try {
+                const f = JSON.parse(raw);
+                if (f.cityId) document.getElementById('city').value = f.cityId;
+                if (f.startDate) document.getElementById('startDate').value = f.startDate;
+                if (f.days) document.getElementById('days').value = f.days;
+                if (f.people) document.getElementById('people').value = f.people;
+                if (f.budgetTotal) document.getElementById('budgetTotal').value = f.budgetTotal;
+                if (f.pace) document.getElementById('pace').value = f.pace;
+                if (Array.isArray(f.tags)) { selectedTags = f.tags; renderTagBox(); }
+                sessionStorage.removeItem(FORM_KEY);
+            } catch (e) {
+                // 存的内容坏了就当没有
+            }
+        }
+
+        document.getElementById('form-gen').onsubmit = async (ev) => {
+            ev.preventDefault();
+            const btn = document.getElementById('btn-gen');
+            const body = {
+                cityId: Number(document.getElementById('city').value),
+                fromCity: document.getElementById('fromCity').value.trim(),
+                startDate: document.getElementById('startDate').value,
+                days: Number(document.getElementById('days').value),
+                people: Number(document.getElementById('people').value),
+                budgetTotal: Number(document.getElementById('budgetTotal').value),
+                tags: selectedTags.join(','),
+                pace: document.getElementById('pace').value
+            };
+
+            if (!body.cityId) { toast('先选一个城市', 'error'); return; }
+            if (!body.startDate) { toast('先选出发日期', 'error'); return; }
+
+            btn.disabled = true;
+            btn.textContent = '正在算候选方案…';
+            // 万一还没登录，会被踢到登录页；先把填好的内容存一下，回来接着填
+            saveForm();
+            try {
+                // 先算三个候选给用户挑（模块 3：一次生成多个候选方案对比）
+                const list = await api('/api/plans/candidates', { method: 'POST', body });
+                renderCandidates(list, body);
+                toast('算好了 ' + list.length + ' 个候选方案，挑一个');
+            } catch (e) {
+                showError(e);
+            } finally {
+                btn.disabled = false;
+                btn.textContent = '生成行程';
+            }
+        };
+
+        // 候选方案对比卡片：三个策略各一列，点「用这个」才真正落库
+        function renderCandidates(list, body) {
+            const box = document.getElementById('result');
+            box.innerHTML = `
+                <div class="card">
+                    <h3>挑一个方案</h3>
+                    <div class="page-sub">三个方案用的是同一批景点，区别是排序思路：按偏好、少跑路、省门票。</div>
+                    <div class="row" style="align-items:stretch">
+                        ${list.map((c, i) => `
+                            <div class="col card" style="min-width:240px;background:#fbfcfe">
+                                <div style="display:flex;justify-content:space-between;align-items:center">
+                                    <b>${escapeHtml(c.strategyName)}</b>
+                                    <span class="badge ${c.matchRate >= 50 ? 'green' : 'orange'}">
+                                        匹配度 ${c.matchRate}%</span>
+                                </div>
+                                <div style="font-size:12px;color:#9aa4b2;margin:8px 0">
+                                    共 ${c.spotCount} 个景点 · 预估 ${money(c.estimated)}
+                                </div>
+                                <div style="font-size:13px;line-height:1.9">
+                                    ${c.days.map(d => `
+                                        <div>第 ${d.dayIndex} 天：${escapeHtml((d.spots || []).join(' → ') || '（空）')}</div>
+                                    `).join('')}
+                                </div>
+                                <div style="font-size:12px;color:#9aa4b2;margin-top:8px">
+                                    门票 ${money(c.budgetTicket)} · 餐饮 ${money(c.budgetFood)}
+                                    · 住宿 ${money(c.budgetHotel)} · 交通 ${money(c.budgetTransport)}
+                                </div>
+                                <div style="margin-top:12px">
+                                    <button class="btn" onclick="useCandidate(${i}, '${c.strategy}')">用这个</button>
+                                </div>
+                            </div>
+                        `).join('')}
+                    </div>
+                </div>`;
+            window.__candidateBody = body;
+            box.scrollIntoView({ behavior: 'smooth' });
+        }
+
+        // 真正落库：用选中的策略再走一次 /generate
+        window.useCandidate = async (idx, strategy) => {
+            const body = Object.assign({}, window.__candidateBody, { strategy });
+            try {
+                const data = await api('/api/plans/generate', { method: 'POST', body });
+                toast('已生成，正在打开行程', 'ok');
+                setTimeout(() => location.href = 'plan.html?id=' + data.planId, 400);
+            } catch (e) { showError(e); }
+        };
+
+        // 默认日期填成明天
+        (function () {
+            const d = new Date();
+            d.setDate(d.getDate() + 1);
+            const iso = d.toISOString().slice(0, 10);
+            document.getElementById('startDate').value = iso;
+        })();
+
+        renderNav().then(() => {
+            // 没登录就在按钮上方提示一句，省得填完了才被踢去登录
+            if (!currentUser) {
+                document.getElementById('login-hint').style.display = 'block';
+            }
+        });
+        renderTagBox();
+        loadCities();
+    </script>
+</body>
+
+</html>

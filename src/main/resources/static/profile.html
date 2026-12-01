@@ -1,0 +1,206 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>个人中心 - 旅行方案智能规划</title>
+    <link rel="stylesheet" href="css/style.css">
+</head>
+
+<body>
+    <div class="container">
+        <div class="page-title">个人中心</div>
+        <div class="page-sub">这些偏好会直接影响「智能生成」挑景点和排节奏，填了比不填准</div>
+
+        <div class="row">
+            <div class="col">
+                <div class="card">
+                    <h3>基本资料</h3>
+                    <form id="form-profile">
+                        <div class="form-item">
+                            <label>昵称</label>
+                            <input type="text" id="nickname" placeholder="显示在页面上">
+                        </div>
+                        <div class="form-item">
+                            <label>邮箱</label>
+                            <input type="text" id="email">
+                        </div>
+                        <div class="form-item">
+                            <label>手机号</label>
+                            <input type="text" id="phone">
+                        </div>
+                        <div class="form-item">
+                            <label>感兴趣的内容（可多选）</label>
+                            <div id="tag-box"></div>
+                        </div>
+                        <div class="form-item">
+                            <label>平时喜欢的节奏</label>
+                            <select id="pace">
+                                <option value="轻松">轻松（每天 2 个景点）</option>
+                                <option value="标准">标准（每天 3 个景点）</option>
+                                <option value="紧凑">紧凑（每天 4 个景点）</option>
+                            </select>
+                        </div>
+                        <div class="form-item">
+                            <label>同行的人</label>
+                            <select id="crowd">
+                                <option value="">还没有</option>
+                                <option value="solo">一个人</option>
+                                <option value="couple">情侣</option>
+                                <option value="family">家庭</option>
+                                <option value="kids">带孩子</option>
+                                <option value="elderly">带老人</option>
+                            </select>
+                        </div>
+                        <div class="form-item">
+                            <label>饮食禁忌 / 忌口</label>
+                            <input type="text" id="dietTaboo" placeholder="比如：不吃辣、清真">
+                        </div>
+                        <button class="btn" type="submit" style="width:100%">保存资料</button>
+                    </form>
+                </div>
+
+                <div class="card">
+                    <h3>修改密码</h3>
+                    <form id="form-pwd">
+                        <div class="form-item">
+                            <label>原密码</label>
+                            <input type="password" id="oldPassword" required>
+                        </div>
+                        <div class="form-item">
+                            <label>新密码（至少 6 位）</label>
+                            <input type="password" id="newPassword" required>
+                        </div>
+                        <button class="btn ghost" type="submit" style="width:100%">改密码</button>
+                    </form>
+                </div>
+            </div>
+
+            <div class="col">
+                <div class="card">
+                    <h3>我的收藏</h3>
+                    <div id="fav-list"><div class="loading">加载中…</div></div>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <script src="js/app.js"></script>
+    <script>
+        const PREF_TAGS = ['自然风光', '人文历史', '亲子', '美食', '购物', '摄影', '夜生活'];
+        let selectedTags = [];
+
+        function renderTagBox() {
+            const box = document.getElementById('tag-box');
+            box.innerHTML = PREF_TAGS.map(t =>
+                `<span class="tag ${selectedTags.includes(t) ? 'on' : ''}" data-t="${t}">${t}</span>`
+            ).join('');
+            box.querySelectorAll('.tag').forEach(el => {
+                el.onclick = () => {
+                    const t = el.dataset.t;
+                    const i = selectedTags.indexOf(t);
+                    if (i >= 0) selectedTags.splice(i, 1); else selectedTags.push(t);
+                    renderTagBox();
+                };
+            });
+        }
+
+        async function loadProfile() {
+            const u = await api('/api/auth/profile');
+            document.getElementById('nickname').value = u.nickname || '';
+            document.getElementById('email').value = u.email || '';
+            document.getElementById('phone').value = u.phone || '';
+            document.getElementById('pace').value = u.pace || '标准';
+            document.getElementById('crowd').value = u.crowd || '';
+            document.getElementById('dietTaboo').value = u.dietTaboo || '';
+            selectedTags = (u.preferenceTags || '').split(',').filter(s => s.trim());
+            renderTagBox();
+        }
+
+        async function loadFavorites() {
+            const box = document.getElementById('fav-list');
+            try {
+                const list = await api('/api/favorites');
+                if (!list.length) {
+                    box.innerHTML = '<div class="empty">还没有收藏。在景点或行程上点「收藏」就会出现在这里。</div>';
+                    return;
+                }
+                box.innerHTML = list.map(f => `
+                    <div class="item">
+                        <div class="item-main">
+                            <div class="item-title">${escapeHtml(f.name)}</div>
+                            <div class="item-sub">${f.targetType === 'SPOT' ? '景点' : '行程方案'}</div>
+                        </div>
+                        <button class="btn small gray" data-fav="${f.id}" data-type="${f.targetType}"
+                                data-target="${f.targetId}">取消收藏</button>
+                    </div>
+                `).join('');
+                box.querySelectorAll('button[data-fav]').forEach(btn => {
+                    btn.onclick = async () => {
+                        btn.disabled = true;
+                        try {
+                            await api('/api/favorites', {
+                                method: 'POST',
+                                body: { targetType: btn.dataset.type, targetId: Number(btn.dataset.target) }
+                            });
+                            toast('已取消收藏');
+                            loadFavorites();
+                        } catch (e) {
+                            showError(e);
+                            btn.disabled = false;
+                        }
+                    };
+                });
+            } catch (e) {
+                box.innerHTML = '<div class="empty">收藏加载失败</div>';
+            }
+        }
+
+        document.getElementById('form-profile').onsubmit = async (ev) => {
+            ev.preventDefault();
+            try {
+                await api('/api/auth/profile', {
+                    method: 'POST',
+                    body: {
+                        nickname: document.getElementById('nickname').value.trim(),
+                        email: document.getElementById('email').value.trim(),
+                        phone: document.getElementById('phone').value.trim(),
+                        preferenceTags: selectedTags.join(','),
+                        pace: document.getElementById('pace').value,
+                        crowd: document.getElementById('crowd').value,
+                        dietTaboo: document.getElementById('dietTaboo').value.trim()
+                    }
+                });
+                toast('资料已保存');
+                renderNav();  // 昵称可能变了，让顶部也跟着变
+            } catch (e) {
+                showError(e);
+            }
+        };
+
+        document.getElementById('form-pwd').onsubmit = async (ev) => {
+            ev.preventDefault();
+            try {
+                await api('/api/auth/password', {
+                    method: 'POST',
+                    body: {
+                        oldPassword: document.getElementById('oldPassword').value,
+                        newPassword: document.getElementById('newPassword').value
+                    }
+                });
+                toast('密码已修改');
+                document.getElementById('form-pwd').reset();
+            } catch (e) {
+                showError(e);
+            }
+        };
+
+        renderNav()
+            .then(requireLogin)
+            .then(() => { loadProfile(); loadFavorites(); })
+            .catch(() => { });
+    </script>
+</body>
+
+</html>

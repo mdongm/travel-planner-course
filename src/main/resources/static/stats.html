@@ -1,0 +1,129 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>数据看板 - 旅行方案智能规划</title>
+    <link rel="stylesheet" href="css/style.css">
+</head>
+
+<body>
+    <div class="container">
+        <div class="page-title">数据看板</div>
+        <div class="page-sub">
+            下面所有数字都来自数据库里真实存在的行，没有估算。没接过运营后台的埋点，所以不显示「转化率」这类算不出来的指标。
+        </div>
+
+        <div class="stat-grid" id="overview"></div>
+
+        <div class="row">
+            <div class="col">
+                <div class="card">
+                    <h3>热门目的地（按生成的行程数）</h3>
+                    <div id="hot-cities"><div class="loading">加载中…</div></div>
+                </div>
+            </div>
+            <div class="col">
+                <div class="card">
+                    <h3>用户偏好分布</h3>
+                    <div id="preference"><div class="loading">加载中…</div></div>
+                </div>
+            </div>
+        </div>
+
+        <div class="card">
+            <h3>每天生成的方案数</h3>
+            <div id="daily"><div class="loading">加载中…</div></div>
+        </div>
+    </div>
+
+    <script src="js/app.js"></script>
+    <script>
+        async function loadOverview() {
+            const box = document.getElementById('overview');
+            try {
+                const o = await api('/api/stats/overview');
+                box.innerHTML = `
+                    <div class="stat-cell"><div class="k">注册用户</div><div class="v">${o.userCount}</div></div>
+                    <div class="stat-cell"><div class="k">行程方案</div><div class="v">${o.planCount}</div></div>
+                    <div class="stat-cell"><div class="k">景点</div><div class="v">${o.spotCount}</div></div>
+                    <div class="stat-cell"><div class="k">美食店铺</div><div class="v">${o.foodCount}</div></div>
+                    <div class="stat-cell"><div class="k">生成次数</div><div class="v">${o.generateCount}</div></div>
+                    <div class="stat-cell"><div class="k">收藏</div><div class="v">${o.favoriteCount}</div></div>
+                    <div class="stat-cell"><div class="k">评价数</div><div class="v">${o.feedbackCount}</div></div>
+                    <div class="stat-cell"><div class="k">平均评分</div><div class="v">${o.avgRating}</div></div>
+                    <div class="stat-cell"><div class="k">采纳率</div><div class="v">${o.adoptRate}%</div></div>
+                    <div class="stat-cell"><div class="k">打包清单项</div><div class="v">${o.packingTotal}</div></div>
+                    <div class="stat-cell"><div class="k">清单勾选率</div><div class="v">${o.packingRate}%</div></div>
+                    <div class="stat-cell"><div class="k">打包模板</div><div class="v">${o.packingTemplates}</div></div>
+                `;
+            } catch (e) {
+                box.innerHTML = '<div class="tip error">加载失败：' + escapeHtml(e.message) + '</div>';
+            }
+        }
+
+        async function loadCharts() {
+            let c;
+            try {
+                c = await api('/api/stats/charts');
+            } catch (e) {
+                document.getElementById('hot-cities').innerHTML = '<div class="empty">加载失败</div>';
+                return;
+            }
+            drawBars('hot-cities', c.hotCities || [], 'name', 'cnt', '条方案');
+            drawBars('preference', c.preference || [], 'name', 'value', '人');
+            drawDaily(c.dailyPlans || []);
+        }
+
+        // 用 div 长度画横向柱状图，不引第三方图表库
+        function drawBars(mountId, rows, nameKey, valueKey, unit) {
+            const box = document.getElementById(mountId);
+            if (!rows.length) {
+                box.innerHTML = '<div class="empty">还没有数据</div>';
+                return;
+            }
+            const max = Math.max.apply(null, rows.map(r => Number(r[valueKey]) || 0)) || 1;
+            box.innerHTML = rows.map(r => {
+                const v = Number(r[valueKey]) || 0;
+                const pct = Math.round(v / max * 100);
+                return `
+                <div style="margin-bottom:12px">
+                    <div style="display:flex;justify-content:space-between;font-size:13px;margin-bottom:4px">
+                        <span>${escapeHtml(r[nameKey] || '')}</span>
+                        <span style="color:#9aa4b2">${v} ${unit}</span>
+                    </div>
+                    <div class="progress"><i style="width:${pct}%"></i></div>
+                </div>`;
+            }).join('');
+        }
+
+        function drawDaily(rows) {
+            const box = document.getElementById('daily');
+            if (!rows.length) {
+                box.innerHTML = '<div class="empty">还没有生成记录</div>';
+                return;
+            }
+            const max = Math.max.apply(null, rows.map(r => Number(r.cnt) || 0)) || 1;
+            box.innerHTML = '<div class="row" style="align-items:flex-end;min-height:180px">' +
+                rows.map(r => {
+                    const v = Number(r.cnt) || 0;
+                    const h = Math.max(6, Math.round(v / max * 140));
+                    return `
+                    <div class="col" style="text-align:center;min-width:60px">
+                        <div style="font-size:12px;color:#5c6673">${v}</div>
+                        <div style="background:#2f6fed;height:${h}px;border-radius:4px 4px 0 0"></div>
+                        <div style="font-size:11px;color:#9aa4b2;margin-top:4px">
+                            ${escapeHtml(String(r.stat_day || '').slice(5))}
+                        </div>
+                    </div>`;
+                }).join('') + '</div>';
+        }
+
+        renderNav();
+        loadOverview();
+        loadCharts();
+    </script>
+</body>
+
+</html>

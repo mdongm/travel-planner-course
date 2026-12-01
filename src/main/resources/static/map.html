@@ -1,0 +1,172 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>地图路线 - 旅行方案智能规划</title>
+    <link rel="stylesheet" href="css/style.css">
+</head>
+
+<body>
+    <div class="container">
+        <div class="page-title">地图与路线</div>
+        <div class="page-sub" id="sub">把每天要去的地方按顺序连起来，标出直线距离和估算的通勤时间。</div>
+
+        <div class="filters">
+            <a class="btn ghost" id="back" href="plan.html">← 回到行程</a>
+            <a class="btn ghost" id="link-foods" href="foods.html">美食与贴士</a>
+            <div style="flex:1"></div>
+            <span class="badge orange" id="provider">—</span>
+        </div>
+
+        <div class="map-box">
+            <svg id="svg" width="100%" height="460" viewBox="0 0 900 460"
+                 style="background:#fbfcfe;border-radius:8px;display:block"></svg>
+        </div>
+
+        <div id="legend" class="filters" style="margin-top:14px"></div>
+        <div id="lines"></div>
+    </div>
+
+    <script src="js/app.js"></script>
+    <script>
+        const planId = query('planId');
+
+        // 每天一个颜色，方便区分
+        const COLORS = ['#2f6fed', '#1a9c6b', '#e8890c', '#8b5cf6', '#d9363e', '#0891b2', '#ca8a04'];
+        const W = 900, H = 460, PAD = 60;
+
+        let data = null;
+
+        async function load() {
+            if (!planId) { location.href = 'my-plans.html'; return; }
+            document.getElementById('back').href = 'plan.html?id=' + planId;
+            document.getElementById('link-foods').href = 'foods.html?planId=' + planId;
+
+            try {
+                data = await api('/api/plans/' + planId + '/map');
+                document.getElementById('provider').textContent = data.mapProvider || '';
+                draw();
+                renderLines();
+                renderLegend();
+            } catch (e) {
+                document.getElementById('lines').innerHTML =
+                    '<div class="tip error">加载失败：' + escapeHtml(e.message) + '</div>';
+            }
+        }
+
+        // 经纬度 -> 画布坐标
+        function project(lat, lng, b) {
+            const spanLat = Math.max(0.0001, b.maxLat - b.minLat);
+            const spanLng = Math.max(0.0001, b.maxLng - b.minLng);
+            const x = PAD + (lng - b.minLng) / spanLng * (W - PAD * 2);
+            const y = H - PAD - (lat - b.minLat) / spanLat * (H - PAD * 2);
+            return { x, y };
+        }
+
+        function draw() {
+            const svg = document.getElementById('svg');
+            const days = Object.keys(data.pointsByDay || {});
+            if (!days.length) {
+                svg.innerHTML = '<text x="450" y="230" text-anchor="middle" fill="#9aa4b2">这个行程没有带坐标的景点</text>';
+                return;
+            }
+
+            const b = data.bounds || {};
+            // 如果所有点重合，人为撑开一点，避免除零
+            if (b.maxLat === b.minLat) { b.maxLat = b.minLat + 0.01; }
+            if (b.maxLng === b.minLng) { b.maxLng = b.minLng + 0.01; }
+
+            let html = '';
+
+            days.forEach((d, di) => {
+                const pts = data.pointsByDay[d] || [];
+                const color = COLORS[di % COLORS.length];
+                const xy = pts.map(p => project(p.lat, p.lng, b));
+
+                // 连线
+                for (let i = 1; i < xy.length; i++) {
+                    html += `<line x1="${xy[i - 1].x}" y1="${xy[i - 1].y}"
+                                   x2="${xy[i].x}" y2="${xy[i].y}"
+                                   stroke="${color}" stroke-width="2" stroke-dasharray="6 4" opacity=".75"/>`;
+                }
+
+                // 点 + 名称
+                xy.forEach((p, i) => {
+                    html += `<circle cx="${p.x}" cy="${p.y}" r="7" fill="#fff" stroke="${color}" stroke-width="3"/>`;
+                    html += `<text x="${p.x}" y="${p.y - 13}" text-anchor="middle"
+                                   font-size="12" fill="#1f2630">${escapeHtml(pts[i].name || '')}</text>`;
+                    html += `<text x="${p.x}" y="${p.y + 4}" text-anchor="middle"
+                                   font-size="9" fill="${color}">${i + 1}</text>`;
+                });
+            });
+
+            // 住宿位置：用小方块标出来（任务书要求景点与住宿都标）
+            (data.hotels || []).forEach((h, hi) => {
+                const p = project(h.lat, h.lng, b);
+                const label = escapeHtml(h.name || '');
+                html += `<rect x="${p.x - 8}" y="${p.y - 8}" width="16" height="16" rx="3"
+                               fill="#fff5e6" stroke="#e8890c" stroke-width="2.5"/>`;
+                html += `<text x="${p.x}" y="${p.y + 3.5}" text-anchor="middle"
+                               font-size="9" fill="#e8890c">H${hi + 1}</text>`;
+                html += `<text x="${p.x}" y="${p.y + 22}" text-anchor="middle"
+                               font-size="11" fill="#b26b00">${label}</text>`;
+            });
+
+            svg.innerHTML = html;
+        }
+
+        function renderLegend() {
+            const days = Object.keys(data.pointsByDay || {});
+            let html = days.map((d, di) =>
+                `<span class="badge" style="background:${COLORS[di % COLORS.length]};color:#fff">
+                    第 ${d} 天
+                 </span>`
+            ).join('');
+            if ((data.hotels || []).length) {
+                html += `<span class="badge" style="background:#fff5e6;color:#b26b00;border:1px solid #e8890c">
+                    H = 住宿区域</span>`;
+            }
+            document.getElementById('legend').innerHTML = html;
+        }
+
+        function renderLines() {
+            const box = document.getElementById('lines');
+            const days = Object.keys(data.linesByDay || {});
+            let html = '';
+
+            days.forEach((d, di) => {
+                const lines = data.linesByDay[d] || [];
+                if (!lines.length) return;
+                const color = COLORS[di % COLORS.length];
+                html += `
+                <div class="card">
+                    <h3 style="color:${color}">第 ${d} 天的通勤</h3>
+                    <table>
+                        <tr><th>从</th><th>到</th><th>直线距离</th><th>建议方式</th><th>估算时间</th></tr>
+                        ${lines.map(l => `
+                            <tr>
+                                <td>${escapeHtml(l.from || '')}</td>
+                                <td>${escapeHtml(l.to || '')}</td>
+                                <td>${l.km} km</td>
+                                <td>${escapeHtml(l.mode || '')}</td>
+                                <td>${l.minutes} 分钟</td>
+                            </tr>
+                        `).join('')}
+                    </table>
+                </div>`;
+            });
+
+            if (!html) {
+                html = '<div class="empty">行程里还没有可以连成路线的点</div>';
+            }
+            box.innerHTML = html;
+        }
+
+        renderNav();
+        requireLogin().then(load).catch(() => { });
+    </script>
+</body>
+
+</html>

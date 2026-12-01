@@ -1,0 +1,558 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>后台管理 - 旅行方案智能规划</title>
+    <link rel="stylesheet" href="css/style.css">
+</head>
+
+<body>
+    <div class="container">
+        <div class="page-title">平台管理员后台</div>
+        <div class="page-sub">只有角色为 ADMIN 的账号能进；普通用户调用这里的接口会收到「没有权限执行该操作」。</div>
+
+        <div class="filters" id="tabs">
+            <span class="tag on" data-tab="users">用户管理</span>
+            <span class="tag" data-tab="spots">资源管理</span>
+            <span class="tag" data-tab="configs">接口配置</span>
+            <span class="tag" data-tab="logs">操作日志</span>
+            <span class="tag" data-tab="audits">内容审核</span>
+        </div>
+
+        <div id="panel-users" class="panel"></div>
+        <div id="panel-spots" class="panel" style="display:none"></div>
+        <div id="panel-configs" class="panel" style="display:none"></div>
+        <div id="panel-logs" class="panel" style="display:none"></div>
+        <div id="panel-audits" class="panel" style="display:none"></div>
+    </div>
+
+    <script src="js/app.js"></script>
+    <script>
+        let cities = [];
+
+        /* ================= 用户管理 ================= */
+        let userPage = 1, userKeyword = '';
+
+        async function loadUsers() {
+            const box = document.getElementById('panel-users');
+            try {
+                const p = await api('/api/admin/users?keyword=' + encodeURIComponent(userKeyword)
+                    + '&page=' + userPage + '&size=10');
+                box.innerHTML = `
+                    <div class="card">
+                        <div class="filters">
+                            <input type="text" id="user-kw" placeholder="搜用户名 / 昵称" value="${escapeHtml(userKeyword)}">
+                            <button class="btn" onclick="searchUsers()">搜索</button>
+                            <div style="flex:1"></div>
+                            <span style="color:#9aa4b2;font-size:13px">共 ${p.total} 个账号</span>
+                        </div>
+                        <table>
+                            <tr><th>ID</th><th>用户名</th><th>昵称</th><th>角色</th><th>状态</th><th>操作</th></tr>
+                            ${p.list.map(u => `
+                                <tr>
+                                    <td>${u.id}</td>
+                                    <td>${escapeHtml(u.username)}</td>
+                                    <td>${escapeHtml(u.nickname || '')}</td>
+                                    <td>${u.role === 'ADMIN' ? '<span class="badge orange">管理员</span>'
+                                                              : '<span class="badge">普通用户</span>'}</td>
+                                    <td>${u.status === 1 ? '<span class="badge green">正常</span>'
+                                                         : '<span class="badge red">已禁用</span>'}</td>
+                                    <td>
+                                        <button class="btn small gray"
+                                            onclick="setUserStatus(${u.id}, ${u.status === 1 ? 0 : 1})">
+                                            ${u.status === 1 ? '禁用' : '启用'}
+                                        </button>
+                                        <button class="btn small gray"
+                                            onclick="setUserRole(${u.id}, '${u.role === 'ADMIN' ? 'USER' : 'ADMIN'}')">
+                                            ${u.role === 'ADMIN' ? '降为普通用户' : '设为管理员'}
+                                        </button>
+                                    </td>
+                                </tr>
+                            `).join('')}
+                        </table>
+                        <div class="pager">
+                            <button class="btn small gray" onclick="turnUser(-1)" ${p.page <= 1 ? 'disabled' : ''}>上一页</button>
+                            <span>第 ${p.page} / ${Math.max(1, Math.ceil(p.total / p.size))} 页</span>
+                            <button class="btn small gray" onclick="turnUser(1)"
+                                ${p.page * p.size >= p.total ? 'disabled' : ''}>下一页</button>
+                        </div>
+                    </div>
+                `;
+            } catch (e) {
+                box.innerHTML = '<div class="tip error">加载失败：' + escapeHtml(e.message) + '</div>';
+            }
+        }
+
+        function searchUsers() {
+            userKeyword = document.getElementById('user-kw').value.trim();
+            userPage = 1;
+            loadUsers();
+        }
+
+        function turnUser(delta) {
+            userPage = Math.max(1, userPage + delta);
+            loadUsers();
+        }
+
+        async function setUserStatus(id, enabled) {
+            try {
+                await api('/api/admin/users/' + id + '/status', {
+                    method: 'POST', body: { enabled: !!enabled }
+                });
+                toast('已更新', 'ok');
+                loadUsers();
+            } catch (e) { showError(e); }
+        }
+
+        async function setUserRole(id, role) {
+            if (!confirm('确定把这个账号的角色改成 ' + role + ' 吗？')) return;
+            try {
+                await api('/api/admin/users/' + id + '/role', {
+                    method: 'POST', body: { role }
+                });
+                toast('角色已改', 'ok');
+                loadUsers();
+            } catch (e) { showError(e); }
+        }
+
+        /* ================= 资源管理 ================= */
+        let spotPage = 1, spotKeyword = '', spotCity = '';
+
+        async function loadSpots() {
+            const box = document.getElementById('panel-spots');
+            try {
+                const p = await api('/api/admin/spots?cityId=' + encodeURIComponent(spotCity)
+                    + '&keyword=' + encodeURIComponent(spotKeyword)
+                    + '&page=' + spotPage + '&size=10');
+                box.innerHTML = `
+                    <div class="card">
+                        <div class="filters">
+                            <select id="spot-city" style="width:150px">
+                                <option value="">全部城市</option>
+                                ${cities.map(c => `<option value="${c.id}" ${String(c.id) === String(spotCity) ? 'selected' : ''}>
+                                    ${escapeHtml(c.name)}</option>`).join('')}
+                            </select>
+                            <input type="text" id="spot-kw" placeholder="搜景点名" value="${escapeHtml(spotKeyword)}">
+                            <button class="btn" onclick="searchSpots()">搜索</button>
+                            <div style="flex:1"></div>
+                            <button class="btn ghost" onclick="exportSpots()">导出 CSV</button>
+                            <button class="btn ghost" onclick="openImport()">批量导入</button>
+                            <button class="btn ghost" onclick="openSpotForm()">＋ 新增景点</button>
+                        </div>
+                        <table>
+                            <tr><th>ID</th><th>名称</th><th>城市</th><th>门票</th><th>建议时长</th><th>状态</th><th>操作</th></tr>
+                            ${p.list.map(s => `
+                                <tr>
+                                    <td>${s.id}</td>
+                                    <td>${escapeHtml(s.name)}</td>
+                                    <td>${escapeHtml(s.cityId || '')}</td>
+                                    <td>${s.ticketPrice ? money(s.ticketPrice) : '免费'}</td>
+                                    <td>${s.suggestMinutes || 0} 分钟</td>
+                                    <td>${s.status === 1 ? '<span class="badge green">上架</span>'
+                                                         : '<span class="badge red">下架</span>'}</td>
+                                    <td>
+                                        <button class="btn small gray"
+                                            onclick="setSpotStatus(${s.id}, ${s.status === 1 ? 0 : 1})">
+                                            ${s.status === 1 ? '下架' : '上架'}
+                                        </button>
+                                        <button class="btn small gray" onclick='openSpotForm(${JSON.stringify(s)})'>编辑</button>
+                                    </td>
+                                </tr>
+                            `).join('')}
+                        </table>
+                        <div class="pager">
+                            <button class="btn small gray" onclick="turnSpot(-1)" ${p.page <= 1 ? 'disabled' : ''}>上一页</button>
+                            <span>第 ${p.page} / ${Math.max(1, Math.ceil(p.total / p.size))} 页</span>
+                            <button class="btn small gray" onclick="turnSpot(1)"
+                                ${p.page * p.size >= p.total ? 'disabled' : ''}>下一页</button>
+                        </div>
+                        <div id="spot-form"></div>
+                    </div>
+                `;
+            } catch (e) {
+                box.innerHTML = '<div class="tip error">加载失败：' + escapeHtml(e.message) + '</div>';
+            }
+        }
+
+        function searchSpots() {
+            spotKeyword = document.getElementById('spot-kw').value.trim();
+            spotCity = document.getElementById('spot-city').value;
+            spotPage = 1;
+            loadSpots();
+        }
+
+        function turnSpot(delta) {
+            spotPage = Math.max(1, spotPage + delta);
+            loadSpots();
+        }
+
+        async function setSpotStatus(id, enabled) {
+            try {
+                await api('/api/admin/spots/' + id + '/status', {
+                    method: 'POST', body: { enabled: !!enabled }
+                });
+                toast('已更新', 'ok');
+                loadSpots();
+            } catch (e) { showError(e); }
+        }
+
+        // 批量导出：直接让浏览器下载后端生成的 CSV
+        function closeSpotForm() {
+            document.getElementById('spot-form').innerHTML = '';
+        }
+
+        function exportSpots() {
+            const url = '/api/admin/spots/export' + (spotCity ? '?cityId=' + spotCity : '');
+            window.location.href = url;
+        }
+
+        // 批量导入：粘 CSV 文本，每行一个景点
+        function openImport() {
+            const box = document.getElementById('spot-form');
+            const cityOptions = cities.map(c => `<option value="${c.id}">${escapeHtml(c.name)}</option>`).join('');
+            box.innerHTML = `
+                <div class="card" style="background:#fbfcfe">
+                    <h3>批量导入景点</h3>
+                    <div class="tip info">
+                        一行一个景点，列顺序：<code>名称,门票,建议时长(分钟),标签,纬度,经度,简介</code><br>
+                        可以先点「导出 CSV」看看格式，改完再粘回来。行数不对的行会跳过并列出来。
+                    </div>
+                    <div class="form-item"><label>导入到</label>
+                        <select id="imp-city">${cityOptions}</select></div>
+                    <div class="form-item"><label>CSV 内容</label>
+                        <textarea id="imp-csv" rows="10"
+                            placeholder="杜甫草堂,50,90,人文历史,30.6597,104.0287,诗圣故居"></textarea></div>
+                    <div style="display:flex;gap:8px;margin-top:10px">
+                        <button class="btn" onclick="doImport()">开始导入</button>
+                        <button class="btn gray" onclick="closeSpotForm()">取消</button>
+                    </div>
+                </div>`;
+        }
+
+        async function doImport() {
+            const cityId = document.getElementById('imp-city').value;
+            const csv = document.getElementById('imp-csv').value;
+            if (!csv.trim()) { toast('先把 CSV 粘进来', 'error'); return; }
+            try {
+                const r = await api('/api/admin/spots/import', {
+                    method: 'POST', body: { cityId, csv }
+                });
+                let msg = `导入成功 ${r.inserted} 条`;
+                if (r.failed) {
+                    msg += `，失败 ${r.failed} 条：` + (r.errors || []).slice(0, 5).join('；');
+                }
+                toast(msg, r.failed ? 'error' : 'ok');
+                closeSpotForm();
+                loadSpots();
+            } catch (e) { showError(e); }
+        }
+
+        // 新增 / 编辑景点的小表单
+        function openSpotForm(spot) {
+            const s = spot || {};
+            const box = document.getElementById('spot-form');
+            box.innerHTML = `
+                <div class="card" style="background:#fbfcfe">
+                    <h3>${s.id ? '编辑景点 #' + s.id : '新增景点'}</h3>
+                    <div class="row">
+                        <div class="col form-item"><label>所属城市</label>
+                            <select id="f-city">
+                                ${cities.map(c => `<option value="${c.id}" ${c.id === s.cityId ? 'selected' : ''}>
+                                    ${escapeHtml(c.name)}</option>`).join('')}
+                            </select></div>
+                        <div class="col form-item"><label>名称</label>
+                            <input type="text" id="f-name" value="${escapeHtml(s.name || '')}"></div>
+                    </div>
+                    <div class="form-item"><label>简介</label>
+                        <textarea id="f-intro">${escapeHtml(s.intro || '')}</textarea></div>
+                    <div class="row">
+                        <div class="col form-item"><label>门票（0 = 免费）</label>
+                            <input type="number" id="f-price" value="${s.ticketPrice || 0}"></div>
+                        <div class="col form-item"><label>建议时长（分钟）</label>
+                            <input type="number" id="f-minutes" value="${s.suggestMinutes || 90}"></div>
+                    </div>
+                    <div class="row">
+                        <div class="col form-item"><label>纬度</label>
+                            <input type="text" id="f-lat" value="${s.lat || ''}"></div>
+                        <div class="col form-item"><label>经度</label>
+                            <input type="text" id="f-lng" value="${s.lng || ''}"></div>
+                    </div>
+                    <div class="row">
+                        <div class="col form-item"><label>开放时间</label>
+                            <input type="text" id="f-open" placeholder="09:00-18:00" value="${escapeHtml(s.openTime || '')}"></div>
+                        <div class="col form-item"><label>适宜季节</label>
+                            <input type="text" id="f-season" placeholder="全年 / 春秋" value="${escapeHtml(s.season || '')}"></div>
+                        <div class="col form-item"><label>适合人群</label>
+                            <input type="text" id="f-crowd" placeholder="亲子 / 情侣 / 老人" value="${escapeHtml(s.crowd || '')}"></div>
+                    </div>
+                    <div class="form-item"><label>封面图（可上传，也可以直接填地址）</label>
+                        <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
+                            <input type="file" id="f-file" accept="image/png,image/jpeg" style="max-width:260px">
+                            <button class="btn small gray" onclick="uploadSpotImage()">上传</button>
+                            <input type="text" id="f-img" placeholder="/uploads/xxx.png" value="${escapeHtml(s.img || '')}"
+                                   style="flex:1;min-width:200px">
+                        </div>
+                    </div>
+                    <div class="form-item"><label>标签（逗号分隔）</label>
+                        <input type="text" id="f-tags" value="${escapeHtml(s.tags || '')}"></div>
+                    <div>
+                        <button class="btn" onclick="saveSpot(${s.id || 'null'})">保存</button>
+                        <button class="btn gray" onclick="document.getElementById('spot-form').innerHTML=''">取消</button>
+                    </div>
+                </div>
+            `;
+            box.scrollIntoView({ behavior: 'smooth' });
+        }
+
+        async function uploadSpotImage() {
+            const input = document.getElementById('f-file');
+            if (!input || !input.files || !input.files.length) {
+                toast('先选一张 PNG 或 JPG 图片', 'error');
+                return;
+            }
+            const fd = new FormData();
+            fd.append('file', input.files[0]);
+            try {
+                const data = await api('/api/upload/image', { method: 'POST', form: fd });
+                document.getElementById('f-img').value = data.url;
+                toast('图片传好了，保存景点后就会用上', 'ok');
+            } catch (e) { showError(e); }
+        }
+
+        async function saveSpot(id) {            const form = {
+                name: document.getElementById('f-name').value.trim(),
+                cityId: Number(document.getElementById('f-city').value),
+                intro: document.getElementById('f-intro').value.trim(),
+                ticketPrice: Number(document.getElementById('f-price').value) || 0,
+                suggestMinutes: Number(document.getElementById('f-minutes').value) || 90,
+                lat: document.getElementById('f-lat').value.trim(),
+                lng: document.getElementById('f-lng').value.trim(),
+                tags: document.getElementById('f-tags').value.trim(),
+                openTime: document.getElementById('f-open').value.trim(),
+                season: document.getElementById('f-season').value.trim(),
+                crowd: document.getElementById('f-crowd').value.trim(),
+                img: document.getElementById('f-img').value.trim()
+            };
+            if (!form.name) { toast('景点名不能空', 'error'); return; }
+            if (id) form.id = id;
+            try {
+                await api('/api/admin/spots', { method: 'POST', body: form });
+                toast('已保存', 'ok');
+                loadSpots();
+            } catch (e) { showError(e); }
+        }
+
+        /* ================= 接口配置 ================= */
+        async function loadConfigs() {
+            const box = document.getElementById('panel-configs');
+            try {
+                const list = await api('/api/admin/configs');
+                const quota = await api('/api/admin/quota');
+                box.innerHTML = `
+                    <div class="card">
+                        <h3>地图 / 天气接口配置</h3>
+                        <div class="tip info">
+                            没填 key 的时候，系统用的是明确标注的演示数据，不会假装调用了真实接口。
+                            这一页对不认识的访问者会打码显示。
+                        </div>
+                        <table>
+                            <tr><th>配置项</th><th>当前值</th><th>说明</th><th>操作</th></tr>
+                            ${list.map(c => `
+                                <tr>
+                                    <td><code>${escapeHtml(c.configKey)}</code></td>
+                                    <td style="word-break:break-all">${escapeHtml(c.configValue)}</td>
+                                    <td>${escapeHtml(c.remark || '')}</td>
+                                    <td><button class="btn small gray"
+                                        onclick="editConfig('${escapeHtml(c.configKey)}', '${escapeHtml(c.configValue)}')">
+                                        修改</button></td>
+                                </tr>
+                            `).join('')}
+                        </table>
+                        <div style="margin-top:14px">
+                            <h3>今天的外部接口调用额度</h3>
+                            <div class="tip info">
+                                超过上限后，天气这一块当天改用演示文案，不会继续往外请求。
+                                上限在 <code>application.yml</code> 的 <code>app.weather.daily-limit</code> 里改，改完重启生效。
+                            </div>
+                            <table>
+                                <tr><th>日期</th><th>今日已调用</th><th>每日上限</th></tr>
+                                <tr>
+                                    <td>${escapeHtml(String(quota.date))}</td>
+                                    <td>${quota.used}</td>
+                                    <td>${quota.limit}</td>
+                                </tr>
+                            </table>
+                        </div>
+                    </div>
+                `;
+            } catch (e) {
+                box.innerHTML = '<div class="tip error">加载失败：' + escapeHtml(e.message) + '</div>';
+            }
+        }
+
+        async function editConfig(key, oldValue) {
+            const val = prompt('修改 ' + key + ' 的值', oldValue);
+            if (val === null) return;
+            try {
+                await api('/api/admin/configs', { method: 'POST', body: { key, value: val } });
+                toast('已保存', 'ok');
+                loadConfigs();
+            } catch (e) { showError(e); }
+        }
+
+        /* ================= 操作日志 ================= */
+        let logPage = 1, logAction = '';
+
+        // 数据备份：把主要业务表拉成一个 JSON 文件下载
+        async function downloadBackup() {
+            try {
+                const data = await api('/api/admin/backup');
+                const blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' });
+                const url = URL.createObjectURL(blob);
+                const a = document.createElement('a');
+                a.href = url;
+                a.download = 'travel-backup-' + new Date().toISOString().slice(0, 10) + '.json';
+                document.body.appendChild(a);
+                a.click();
+                document.body.removeChild(a);
+                URL.revokeObjectURL(url);
+                toast('备份已下载（用户密码已打码）', 'ok');
+            } catch (e) { showError(e); }
+        }
+
+        async function loadLogs() {
+            const box = document.getElementById('panel-logs');
+            try {
+                const p = await api('/api/admin/logs?action=' + encodeURIComponent(logAction)
+                    + '&page=' + logPage + '&size=20');
+                box.innerHTML = `
+                    <div class="card">
+                        <div class="filters">
+                            <input type="text" id="log-action" placeholder="按动作筛选，例如 LOGIN" value="${escapeHtml(logAction)}">
+                            <button class="btn" onclick="searchLogs()">筛选</button>
+                            <div style="flex:1"></div>
+                            <button class="btn ghost" onclick="downloadBackup()">数据备份</button>
+                            <span style="color:#9aa4b2;font-size:13px">共 ${p.total} 条</span>
+                        </div>
+                        <table>
+                            <tr><th>时间</th><th>用户</th><th>动作</th><th>详情</th><th>IP</th></tr>
+                            ${p.list.map(l => `
+                                <tr>
+                                    <td>${escapeHtml(String(l.createdAt || '').replace('T', ' ').slice(0, 19))}</td>
+                                    <td>${escapeHtml(l.username || ('#' + l.userId))}</td>
+                                    <td><code>${escapeHtml(l.action || '')}</code></td>
+                                    <td>${escapeHtml(l.detail || '')}</td>
+                                    <td>${escapeHtml(l.ip || '')}</td>
+                                </tr>
+                            `).join('')}
+                        </table>
+                        <div class="pager">
+                            <button class="btn small gray" onclick="turnLog(-1)" ${p.page <= 1 ? 'disabled' : ''}>上一页</button>
+                            <span>第 ${p.page} / ${Math.max(1, Math.ceil(p.total / p.size))} 页</span>
+                            <button class="btn small gray" onclick="turnLog(1)"
+                                ${p.page * p.size >= p.total ? 'disabled' : ''}>下一页</button>
+                        </div>
+                    </div>
+                `;
+            } catch (e) {
+                box.innerHTML = '<div class="tip error">加载失败：' + escapeHtml(e.message) + '</div>';
+            }
+        }
+
+        function searchLogs() {
+            logAction = document.getElementById('log-action').value.trim();
+            logPage = 1;
+            loadLogs();
+        }
+
+        function turnLog(delta) {
+            logPage = Math.max(1, logPage + delta);
+            loadLogs();
+        }
+
+        /* ================= 内容审核 ================= */
+        async function loadAudits() {
+            const box = document.getElementById('panel-audits');
+            try {
+                const list = await api('/api/admin/audits');
+                if (!list.length) {
+                    box.innerHTML = '<div class="card"><div class="empty">没有待审核的内容</div></div>';
+                    return;
+                }
+                box.innerHTML = `
+                    <div class="card">
+                        <h3>待审核内容</h3>
+                        <table>
+                            <tr><th>时间</th><th>类型</th><th>内容</th><th>原因</th><th>状态</th><th>操作</th></tr>
+                            ${list.map(a => `
+                                <tr>
+                                    <td>${escapeHtml(String(a.createdAt || '').replace('T', ' ').slice(0, 19))}</td>
+                                    <td>${escapeHtml(a.targetType || '')}</td>
+                                    <td style="word-break:break-all">${escapeHtml(a.content || '')}</td>
+                                    <td>${escapeHtml(a.reason || '')}</td>
+                                    <td>${escapeHtml(a.status || '')}</td>
+                                    <td>
+                                        <button class="btn small gray"
+                                            onclick="review(${a.id}, 'PASS')">通过</button>
+                                        <button class="btn small danger"
+                                            onclick="review(${a.id}, 'REJECT')">驳回</button>
+                                    </td>
+                                </tr>
+                            `).join('')}
+                        </table>
+                    </div>
+                `;
+            } catch (e) {
+                box.innerHTML = '<div class="tip error">加载失败：' + escapeHtml(e.message) + '</div>';
+            }
+        }
+
+        async function review(id, status) {
+            try {
+                await api('/api/admin/audits/' + id + '/review', {
+                    method: 'POST', body: { status }
+                });
+                toast('已处理', 'ok');
+                loadAudits();
+            } catch (e) { showError(e); }
+        }
+
+        /* ================= 标签切换 ================= */
+        const LOADERS = {
+            users: loadUsers,
+            spots: loadSpots,
+            configs: loadConfigs,
+            logs: loadLogs,
+            audits: loadAudits
+        };
+
+        document.querySelectorAll('#tabs .tag').forEach(el => {
+            el.onclick = async () => {
+                document.querySelectorAll('#tabs .tag').forEach(x => x.classList.remove('on'));
+                el.classList.add('on');
+                const tab = el.dataset.tab;
+                document.querySelectorAll('.panel').forEach(p => p.style.display = 'none');
+                document.getElementById('panel-' + tab).style.display = '';
+                await LOADERS[tab]();
+            };
+        });
+
+        /* ================= 启动 ================= */
+        (async () => {
+            await renderNav();
+            if (!currentUser || currentUser.role !== 'ADMIN') {
+                document.getElementById('panel-users').innerHTML =
+                    '<div class="tip error">这个页面只有管理员能看。普通账号请从右上角退出后用 admin 登录。</div>';
+                return;
+            }
+            try {
+                cities = await api('/api/admin/cities');
+            } catch (e) { cities = []; }
+            loadUsers();
+        })();
+    </script>
+</body>
+
+</html>

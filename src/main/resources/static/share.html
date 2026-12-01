@@ -1,0 +1,318 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>分享与协作 - 旅行方案智能规划</title>
+    <link rel="stylesheet" href="css/style.css">
+</head>
+
+<body>
+    <div class="container">
+        <div id="app"></div>
+    </div>
+
+    <script src="js/app.js"></script>
+    <script>
+        const token = query('token');
+        const planId = query('planId');
+
+        /* ==========================================================
+           一、通过分享链接访问（游客也能看）
+           ========================================================== */
+        async function renderByToken() {
+            const app = document.getElementById('app');
+            app.innerHTML = '<div class="loading">加载中…</div>';
+
+            let data;
+            try {
+                data = await api('/api/share/' + encodeURIComponent(token));
+            } catch (e) {
+                app.innerHTML = '<div class="tip error">链接打不开：' + escapeHtml(e.message) + '</div>';
+                return;
+            }
+
+            const plan = data.plan;
+            const detail = data.detail;
+            const days = detail.days || [];
+            const itemsByDay = detail.itemsByDay || {};
+
+            app.innerHTML = `
+                <div class="page-title">${escapeHtml(plan.title)}</div>
+                <div class="tip info">
+                    这是一个分享链接，你现在看到的是只读版本，不能改别人的行程。
+                    ${currentUser ? '' : '<a href="login.html?from=' + encodeURIComponent(location.pathname + location.search) + '">登录</a> 后可以在下面留言。'}
+                </div>
+                <div class="card">
+                    <span class="badge">${escapeHtml(plan.cityName || '')}</span>
+                    <span class="badge">${escapeHtml(plan.startDate || '')} 起</span>
+                    <span class="badge">${plan.days} 天</span>
+                    <span class="badge">${plan.people} 人</span>
+                    <span class="badge">预算 ${money(plan.budgetTotal)}</span>
+                </div>
+                ${days.map(d => `
+                    <div class="day-block">
+                        <div class="day-head">第 ${d.dayIndex} 天
+                            <span class="note">${escapeHtml(d.planDate || '')}</span></div>
+                        ${(itemsByDay[d.dayIndex] || []).map(it => `
+                            <div class="item">
+                                <div class="time">${it.startTime ? String(it.startTime).slice(0, 5) : ''}</div>
+                                <div class="main">
+                                    <div class="name">${escapeHtml(it.spotName || it.remark || '自由活动')}</div>
+                                    <div class="sub">${it.durationMinutes ? '停留 ' + it.durationMinutes + ' 分钟' : ''}</div>
+                                </div>
+                            </div>
+                        `).join('')}
+                    </div>
+                `).join('')}
+                <div id="comments"></div>
+            `;
+
+            // 只读链接不提供留言（留言要登录且要能访问该行程）
+            if (currentUser) {
+                renderComments(plan.id, 'comments');
+            } else {
+                document.getElementById('comments').innerHTML =
+                    '<div class="tip warn">登录后可以对这份行程留言。</div>';
+            }
+        }
+
+        /* ==========================================================
+           二、行程所有者管理分享
+           ========================================================== */
+        async function renderManage() {
+            const app = document.getElementById('app');
+            if (!planId) { location.href = 'my-plans.html'; return; }
+
+            app.innerHTML = `
+                <div class="page-title">分享与协作</div>
+                <div class="page-sub">生成链接发给同行的人：只读链接只能看，可编辑链接登录后能一起改。</div>
+                <div class="filters">
+                    <a class="btn ghost" href="plan.html?id=${planId}">← 回到行程</a>
+                </div>
+
+                <div class="card">
+                    <h3>新建分享链接</h3>
+                    <div class="row">
+                        <div class="col form-item">
+                            <label>权限</label>
+                            <select id="share-perm">
+                                <option value="READ" selected>只读（只能看，不能改）</option>
+                                <option value="EDIT">可编辑（登录后可以一起改）</option>
+                            </select>
+                        </div>
+                        <div class="col form-item">
+                            <label>有效天数</label>
+                            <input type="number" id="share-days" value="7" min="1" max="90">
+                        </div>
+                        <div class="col form-item">
+                            <label>&nbsp;</label>
+                            <button class="btn" id="btn-create" style="width:100%">生成链接</button>
+                        </div>
+                    </div>
+                    <div id="new-link"></div>
+                </div>
+
+                <div class="card">
+                    <h3>已有链接</h3>
+                    <div id="share-list"><div class="loading">加载中…</div></div>
+                </div>
+
+                <div class="card">
+                    <h3>协作成员</h3>
+                    <div id="members"><div class="loading">加载中…</div></div>
+                </div>
+
+                <div id="comments"></div>
+            `;
+
+            bindManage();
+            await loadShares();
+            await loadMembers();
+            renderComments(planId, 'comments');
+        }
+
+        function bindManage() {
+            document.getElementById('btn-create').onclick = async () => {
+                const permission = document.getElementById('share-perm').value;
+                const expireDays = Number(document.getElementById('share-days').value) || 7;
+                try {
+                    const s = await api('/api/plans/' + planId + '/shares', {
+                        method: 'POST', body: { permission, expireDays }
+                    });
+                    const url = location.origin + '/share.html?token=' + s.token;
+                    document.getElementById('new-link').innerHTML = `
+                        <div class="tip ok">
+                            链接已生成：<br>
+                            <span style="word-break:break-all">${escapeHtml(url)}</span><br>
+                            <span style="font-size:12px">权限：${s.permission === 'EDIT' ? '可编辑' : '只读'}　
+                            失效时间：${escapeHtml(s.expireAt || '')}</span>
+                        </div>
+                    `;
+                    loadShares();
+                } catch (e) { showError(e); }
+            };
+        }
+
+        async function loadShares() {
+            const box = document.getElementById('share-list');
+            try {
+                const list = await api('/api/plans/' + planId + '/shares');
+                if (!list.length) {
+                    box.innerHTML = '<div class="empty">还没有分享链接</div>';
+                    return;
+                }
+                box.innerHTML = list.map(s => {
+                    const url = location.origin + '/share.html?token=' + s.token;
+                    const dead = s.status === 0;
+                    return `
+                    <div style="padding:10px 0;border-bottom:1px solid #f0f2f6">
+                        <div style="font-size:13px;word-break:break-all">
+                            ${escapeHtml(url)}
+                        </div>
+                        <div style="font-size:12px;color:#9aa4b2;margin-top:4px">
+                            ${s.permission === 'EDIT' ? '可编辑' : '只读'} ·
+                            失效 ${escapeHtml(s.expireAt || '—')}
+                            ${dead ? '<span class="badge red">已停用</span>'
+                                    : '<span class="badge green">有效</span>'}
+                        </div>
+                        <div style="margin-top:6px">
+                            <button class="btn small gray" onclick="copyLink('${escapeHtml(url)}')">复制</button>
+                            ${dead ? '' : `<button class="btn small danger" onclick="disableShare(${s.id})">停用</button>`}
+                        </div>
+                    </div>`;
+                }).join('');
+            } catch (e) {
+                box.innerHTML = '<div class="empty">加载失败：' + escapeHtml(e.message) + '</div>';
+            }
+        }
+
+        function copyLink(url) {
+            // 用隐藏的 textarea 复制，兼容各种浏览器
+            const ta = document.createElement('textarea');
+            ta.value = url;
+            document.body.appendChild(ta);
+            ta.select();
+            try {
+                document.execCommand('copy');
+                toast('已复制', 'ok');
+            } catch (e) {
+                toast('复制失败，请手动选中');
+            }
+            ta.remove();
+        }
+
+        async function disableShare(id) {
+            if (!confirm('停用后这个链接就打不开了。')) return;
+            try {
+                await api('/api/shares/' + id + '/disable', { method: 'POST' });
+                toast('已停用', 'ok');
+                loadShares();
+            } catch (e) { showError(e); }
+        }
+
+        async function loadMembers() {
+            const box = document.getElementById('members');
+            try {
+                const list = await api('/api/plans/' + planId + '/members');
+                if (!list.length) {
+                    box.innerHTML = '<div class="empty">还没有协作成员</div>';
+                    return;
+                }
+                box.innerHTML = list.map(m => `
+                    <div style="padding:8px 0;border-bottom:1px solid #f0f2f6">
+                        <b>${escapeHtml(m.nickname || ('用户 ' + m.userId))}</b>
+                        <span class="badge">${escapeHtml(m.role || '')}</span>
+                        <button class="btn small gray" style="float:right"
+                                onclick="leaveByAdmin(${m.userId})">移出</button>
+                    </div>
+                `).join('');
+            } catch (e) {
+                box.innerHTML = '<div class="empty">加载失败</div>';
+            }
+        }
+
+        function leaveByAdmin(userId) {
+            // 简化处理：只能把自己退出，移出别人要后端支持，这里如实提示
+            toast('这个版本只支持成员自己退出');
+        }
+
+        /* ==========================================================
+           三、留言（两种模式共用）
+           ========================================================== */
+        async function renderComments(targetPlanId, mountId) {
+            const box = document.getElementById(mountId);
+            if (!box) return;
+
+            async function load() {
+                try {
+                    const list = await api('/api/plans/' + targetPlanId + '/comments');
+                    box.innerHTML = `
+                        <div class="card">
+                            <h3>留言</h3>
+                            <div id="cm-list">
+                                ${list.length ? list.map(c => `
+                                    <div style="padding:10px 0;border-bottom:1px solid #f0f2f6">
+                                        <div style="font-size:12px;color:#9aa4b2">
+                                            ${escapeHtml(c.nickname || ('用户 ' + c.userId))} ·
+                                            ${escapeHtml(String(c.createdAt || '').replace('T', ' ').slice(0, 16))}
+                                        </div>
+                                        <div style="margin-top:4px;white-space:pre-wrap">${escapeHtml(c.content)}</div>
+                                        ${currentUser && c.userId === currentUser.id
+                                            ? `<button class="btn small gray" onclick="delComment(${c.id})">删除</button>` : ''}
+                                    </div>
+                                `).join('') : '<div class="empty">还没有人留言</div>'}
+                            </div>
+                            <div style="display:flex;gap:8px;margin-top:14px">
+                                <input type="text" id="cm-input" placeholder="说点什么…"
+                                       style="flex:1" maxlength="500">
+                                <button class="btn" onclick="postComment()">发送</button>
+                            </div>
+                        </div>
+                    `;
+                } catch (e) {
+                    box.innerHTML = '<div class="tip warn">留言加载失败：' + escapeHtml(e.message) + '</div>';
+                }
+            }
+
+            window.postComment = async () => {
+                const input = document.getElementById('cm-input');
+                const content = input.value.trim();
+                if (!content) { toast('先写点内容', 'error'); return; }
+                try {
+                    await api('/api/plans/' + targetPlanId + '/comments', {
+                        method: 'POST', body: { content }
+                    });
+                    input.value = '';
+                    load();
+                } catch (e) { showError(e); }
+            };
+
+            window.delComment = async (id) => {
+                if (!confirm('删掉这条留言？')) return;
+                try {
+                    await api('/api/comments/' + id, { method: 'DELETE' });
+                    load();
+                } catch (e) { showError(e); }
+            };
+
+            await load();
+        }
+
+        /* ========================================================== */
+
+        renderNav().then(async () => {
+            if (token) {
+                renderByToken();
+            } else {
+                try {
+                    await requireLogin();
+                    renderManage();
+                } catch (e) { /* requireLogin 已经跳走了 */ }
+            }
+        });
+    </script>
+</body>
+
+</html>

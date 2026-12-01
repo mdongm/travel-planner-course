@@ -1,0 +1,303 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>城市详情 - 旅行方案智能规划</title>
+    <link rel="stylesheet" href="css/style.css">
+</head>
+
+<body>
+    <div class="container">
+        <div class="page-title" id="city-name">城市</div>
+        <div class="page-sub" id="city-intro"></div>
+
+        <div class="filters">
+            <input type="text" id="kw" placeholder="按景点名筛选">
+            <span id="tag-bar"></span>
+            <button class="btn ghost" id="btn-reset">重置</button>
+            <div style="flex:1"></div>
+            <a class="btn" id="btn-plan" href="plan-new.html">用这个城市做规划</a>
+        </div>
+
+        <div class="row">
+            <div class="col" style="flex:2">
+                <div id="spots"><div class="loading">加载中…</div></div>
+            </div>
+            <div class="col">
+                <div class="card">
+                    <h3>住宿区域</h3>
+                    <div id="hotels" class="loading">加载中…</div>
+                </div>
+                <div class="card">
+                    <h3>交通方式</h3>
+                    <div id="transports" class="loading">加载中…</div>
+                </div>
+            </div>
+        </div>
+
+        <div class="card">
+            <h3>美食店铺</h3>
+            <div id="foods" class="loading">加载中…</div>
+        </div>
+    </div>
+
+    <div class="modal-mask" id="near-mask" style="display:none">
+        <div class="modal">
+            <h3 id="near-title">附近景点</h3>
+            <div id="near-list"></div>
+            <div style="text-align:right;margin-top:14px">
+                <button class="btn gray" id="near-close">关闭</button>
+            </div>
+        </div>
+    </div>
+
+    <script src="js/app.js"></script>
+    <script>
+        const cityId = query('id');
+        let tags = [];
+        let activeTag = '';
+        const favSpots = new Set();   // 我收藏过的景点 id
+
+        /** 登录了就把已收藏的景点拉一遍，卡片上才能显示「已收藏」 */
+        async function loadFavSpots() {
+            favSpots.clear();
+            if (!currentUser) return;
+            try {
+                const list = await api('/api/favorites?type=SPOT');
+                list.forEach(f => favSpots.add(f.targetId));
+            } catch (e) {
+                // 拉不到就当没收藏过，不影响看景点
+            }
+        }
+
+        async function loadAll() {
+            if (!cityId) {
+                location.href = 'index.html';
+                return;
+            }
+            try {
+                const detail = await api('/api/cities/' + cityId);
+                document.getElementById('city-name').textContent = detail.city.name;
+                document.getElementById('city-intro').textContent =
+                    detail.city.intro + '（共 ' + detail.spotCount + ' 个景点）';
+                document.getElementById('btn-plan').href = 'plan-new.html?cityId=' + cityId;
+                document.title = detail.city.name + ' - 旅行方案智能规划';
+
+                renderHotels(detail.hotels || []);
+                renderTransports(detail.transports || []);
+            } catch (e) {
+                showError(e);
+            }
+
+            await loadSpots();
+            await loadFoods();
+        }
+
+        async function loadSpots() {
+            const box = document.getElementById('spots');
+            box.innerHTML = '<div class="loading">加载中…</div>';
+            try {
+                let url = '/api/cities/' + cityId + '/spots';
+                const params = [];
+                const kw = document.getElementById('kw').value.trim();
+                if (kw) params.push('keyword=' + encodeURIComponent(kw));
+                if (activeTag) params.push('tag=' + encodeURIComponent(activeTag));
+                if (params.length) url += '?' + params.join('&');
+
+                const list = await api(url);
+
+                // 第一次加载时，从景点里收集标签做成筛选按钮
+                if (!tags.length) {
+                    const set = new Set();
+                    list.forEach(s => (s.tags || '').split(',').forEach(t => {
+                        t = t.trim();
+                        if (t) set.add(t);
+                    }));
+                    tags = Array.from(set).slice(0, 10);
+                    renderTagBar();
+                }
+
+                if (!list.length) {
+                    box.innerHTML = '<div class="empty">没有匹配的景点</div>';
+                    return;
+                }
+
+                box.innerHTML = list.map(s => `
+                    <div class="card" style="margin-bottom:12px">
+                        <div style="display:flex;gap:14px">
+                            ${s.img ? `<img src="${escapeHtml(s.img)}" alt="${escapeHtml(s.name)}"
+                                 style="width:104px;height:78px;object-fit:cover;border-radius:6px;flex:0 0 auto">` : ''}
+                            <div style="flex:1">
+                                <div style="font-size:16px;font-weight:600">${escapeHtml(s.name)}</div>
+                                <div style="color:#5c6673;font-size:13px;margin:6px 0">${escapeHtml(s.intro || '')}</div>
+                                <div style="font-size:12px;color:#9aa4b2">
+                                    开放 ${escapeHtml(s.openTime || '—')} ·
+                                    门票 ${s.ticketPrice ? money(s.ticketPrice) : '免费'} ·
+                                    建议 ${s.suggestMinutes || 90} 分钟
+                                    ${s.season ? ' · 适宜 ' + escapeHtml(s.season) : ''}
+                                    ${s.crowd ? ' · 适合 ' + escapeHtml(s.crowd) : ''}
+                                </div>
+                                <div style="margin-top:8px">
+                                    ${(s.tags || '').split(',').filter(Boolean).map(t =>
+                                        `<span class="tag">${escapeHtml(t.trim())}</span>`).join('')}
+                                </div>
+                            </div>
+                            <div style="flex:0 0 auto;display:flex;flex-direction:column;gap:6px">
+                                <button class="btn small ghost" data-fav="${s.id}">
+                                    ${favSpots.has(s.id) ? '已收藏' : '收藏'}
+                                </button>
+                                <button class="btn small ghost" data-near="${s.id}"
+                                        data-name="${escapeHtml(s.name)}">附近</button>
+                            </div>
+                        </div>
+                    </div>
+                `).join('');
+
+                box.querySelectorAll('button[data-near]').forEach(btn => {
+                    btn.onclick = () => showNearby(btn.dataset.near, btn.dataset.name);
+                });
+
+                box.querySelectorAll('button[data-fav]').forEach(btn => {
+                    btn.onclick = async () => {
+                        if (!currentUser) {
+                            toast('先登录才能收藏');
+                            setTimeout(() => {
+                                location.href = 'login.html?from=' +
+                                    encodeURIComponent(location.pathname + location.search);
+                            }, 700);
+                            return;
+                        }
+                        const id = Number(btn.dataset.fav);
+                        btn.disabled = true;
+                        try {
+                            const r = await api('/api/favorites', {
+                                method: 'POST',
+                                body: { targetType: 'SPOT', targetId: id }
+                            });
+                            if (r.favorited) { favSpots.add(id); } else { favSpots.delete(id); }
+                            btn.textContent = r.favorited ? '已收藏' : '收藏';
+                            toast(r.favorited ? '已收藏' : '已取消收藏');
+                        } catch (e) {
+                            showError(e);
+                        } finally {
+                            btn.disabled = false;
+                        }
+                    };
+                });
+            } catch (e) {
+                box.innerHTML = '<div class="empty">加载失败：' + escapeHtml(e.message) + '</div>';
+            }
+        }
+
+        function renderTagBar() {
+            const bar = document.getElementById('tag-bar');
+            bar.innerHTML = tags.map(t =>
+                `<span class="tag ${activeTag === t ? 'on' : ''}" data-tag="${escapeHtml(t)}">${escapeHtml(t)}</span>`
+            ).join('');
+            bar.querySelectorAll('.tag').forEach(el => {
+                el.onclick = () => {
+                    const t = el.dataset.tag;
+                    activeTag = (activeTag === t) ? '' : t;
+                    renderTagBar();
+                    loadSpots();
+                };
+            });
+        }
+
+        function renderHotels(list) {
+            const box = document.getElementById('hotels');
+            if (!list.length) { box.innerHTML = '<div class="empty">暂无数据</div>'; return; }
+            box.innerHTML = list.map(h => `
+                <div style="padding:8px 0;border-bottom:1px dashed #e4e8ef">
+                    <div style="font-weight:600">${escapeHtml(h.name)}</div>
+                    <div style="font-size:12px;color:#9aa4b2">
+                        ${escapeHtml(h.priceLevel || '')} · 人均 ${money(h.avgPrice)}
+                        ${h.intro ? '<br>' + escapeHtml(h.intro) : ''}
+                    </div>
+                </div>
+            `).join('');
+        }
+
+        function renderTransports(list) {
+            const box = document.getElementById('transports');
+            if (!list.length) { box.innerHTML = '<div class="empty">暂无数据</div>'; return; }
+            box.innerHTML = list.map(t => `
+                <div style="padding:8px 0;border-bottom:1px dashed #e4e8ef">
+                    <div style="font-weight:600">${escapeHtml(t.name)}</div>
+                    <div style="font-size:12px;color:#9aa4b2">
+                        ${escapeHtml(t.type || '')} · ${escapeHtml(t.priceDesc || '')}
+                        ${t.avgSpeed ? ' · 约 ' + t.avgSpeed + ' km/h' : ''}
+                    </div>
+                </div>
+            `).join('');
+        }
+
+        async function loadFoods() {
+            const box = document.getElementById('foods');
+            try {
+                const list = await api('/api/cities/' + cityId + '/foods');
+                if (!list.length) { box.innerHTML = '<div class="empty">暂无数据</div>'; return; }
+                box.innerHTML = '<div class="row">' + list.map(f => `
+                    <div class="col" style="min-width:220px">
+                        <div style="font-weight:600">${escapeHtml(f.name)}</div>
+                        <div style="font-size:12px;color:#9aa4b2;margin-top:4px">
+                            招牌：${escapeHtml(f.dish || '—')}<br>
+                            人均 ${money(f.perCapita)} · ${escapeHtml(f.openTime || '')}
+                            ${f.address ? '<br>地址：' + escapeHtml(f.address) : ''}
+                        </div>
+                    </div>
+                `).join('') + '</div>';
+            } catch (e) {
+                box.innerHTML = '<div class="empty">加载失败</div>';
+            }
+        }
+
+        // 景点周边推荐：弹窗列出同城最近的几个景点
+        async function showNearby(id, name) {
+            document.getElementById('near-title').textContent = name + ' 附近还有';
+            const box = document.getElementById('near-list');
+            box.innerHTML = '<div class="loading">加载中…</div>';
+            document.getElementById('near-mask').style.display = '';
+            try {
+                const list = await api('/api/spots/' + id + '/nearby');
+                if (!list.length) {
+                    box.innerHTML = '<div class="empty">这个城市暂时没有别的景点</div>';
+                    return;
+                }
+                box.innerHTML = list.map(s => `
+                    <div style="padding:8px 0;border-bottom:1px dashed #e4e8ef">
+                        <div style="font-weight:600">${escapeHtml(s.name)}</div>
+                        <div style="font-size:12px;color:#9aa4b2;margin-top:3px">
+                            ${s.distanceKm} 公里 · 门票 ${s.ticketPrice ? money(s.ticketPrice) : '免费'}
+                            · 建议游玩 ${s.suggestMinutes || 90} 分钟
+                        </div>
+                    </div>
+                `).join('');
+            } catch (e) {
+                box.innerHTML = '<div class="empty">加载失败</div>';
+            }
+        }
+        document.getElementById('near-close').onclick = () => {
+            document.getElementById('near-mask').style.display = 'none';
+        };
+
+        document.getElementById('btn-reset').onclick = () => {
+            document.getElementById('kw').value = '';
+            activeTag = '';
+            renderTagBar();
+            loadSpots();
+        };
+        // 边打字边筛（不用按回车也行）
+        document.getElementById('kw').addEventListener('input', () => loadSpots());
+        document.getElementById('kw').addEventListener('keydown', e => {
+            if (e.key === 'Enter') loadSpots();
+        });
+
+        // 先等顶部导航登录态就绪、收藏列表拉回来，再画景点，否则按钮会先显示成「收藏」
+        renderNav().then(loadFavSpots).then(() => loadAll()).catch(() => { });
+    </script>
+</body>
+
+</html>

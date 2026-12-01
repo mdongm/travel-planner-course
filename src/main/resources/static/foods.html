@@ -1,0 +1,117 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>美食与贴士 - 旅行方案智能规划</title>
+    <link rel="stylesheet" href="css/style.css">
+</head>
+
+<body>
+    <div class="container">
+        <div class="page-title">美食清单与出行贴士</div>
+        <div class="page-sub">
+            美食是「行程里每个景点附近」的店，不是全网好评榜；贴士里的天气在没接真实接口时是演示数据，页面上会标出来。
+        </div>
+
+        <div class="filters">
+            <a class="btn ghost" id="back" href="plan.html">← 回到行程</a>
+            <a class="btn ghost" id="link-packing" href="packing.html">打包清单</a>
+            <a class="btn ghost" id="link-map" href="map.html">地图路线</a>
+        </div>
+
+        <div id="tips"></div>
+        <div id="foods"><div class="loading">加载中…</div></div>
+    </div>
+
+    <script src="js/app.js"></script>
+    <script>
+        const planId = query('planId');
+
+        async function load() {
+            if (!planId) { location.href = 'my-plans.html'; return; }
+            document.getElementById('back').href = 'plan.html?id=' + planId;
+            document.getElementById('link-packing').href = 'packing.html?planId=' + planId;
+            document.getElementById('link-map').href = 'map.html?planId=' + planId;
+
+            await loadTips();
+            await loadFoods();
+        }
+
+        async function loadTips() {
+            const box = document.getElementById('tips');
+            try {
+                const t = await api('/api/plans/' + planId + '/tips');
+                box.innerHTML = `
+                    ${t.notice ? `<div class="tip info">${escapeHtml(t.notice)}</div>` : ''}
+                    <div class="card">
+                        <h3>出行贴士</h3>
+                        <table>
+                            <tr><th style="width:110px">天气</th>
+                                <td>${escapeHtml(t.weather)}
+                                    ${t.weatherReal
+                                        ? `<span class="badge green" title="${escapeHtml(t.weatherSource || '')}">实时接口</span>`
+                                        : '<span class="badge orange">演示数据，未接真实天气</span>'}</td></tr>
+                            <tr><th>穿衣</th><td>${escapeHtml(t.clothes)}</td></tr>
+                            <tr><th>交通卡 / 支付</th><td>${escapeHtml(t.transportCard)}</td></tr>
+                            <tr><th>门票预约</th><td>${escapeHtml(t.ticketBooking)}</td></tr>
+                            <tr><th>当地习俗</th><td>${escapeHtml(t.customs)}</td></tr>
+                            <tr><th>安全提示</th><td>${escapeHtml(t.safety)}</td></tr>
+                        </table>
+                    </div>
+                `;
+            } catch (e) {
+                box.innerHTML = '<div class="tip error">贴士加载失败：' + escapeHtml(e.message) + '</div>';
+            }
+        }
+
+        async function loadFoods() {
+            const box = document.getElementById('foods');
+            try {
+                const data = await api('/api/plans/' + planId + '/foods');
+                const byDay = data.byDay || {};
+                const days = Object.keys(byDay);
+
+                if (!days.length) {
+                    box.innerHTML = '<div class="empty">这个行程里还没有带坐标的景点</div>';
+                    return;
+                }
+
+                box.innerHTML = (data.demoData
+                    ? '<div class="tip info">提示：店铺信息来自系统里的演示数据，不是实时抓取的点评。</div>' : '')
+                    + days.map(d => {
+                        const list = byDay[d];
+                        return `
+                        <div class="card">
+                            <h3>第 ${d} 天</h3>
+                            <table>
+                                <tr>
+                                    <th>店名</th><th>招牌</th><th>人均</th>
+                                    <th>营业时间</th><th>地址</th><th>离哪个景点</th><th>距离</th>
+                                </tr>
+                                ${list.map(it => `
+                                    <tr>
+                                        <td><b>${escapeHtml(it.shop.name)}</b></td>
+                                        <td>${escapeHtml(it.shop.dish || '—')}</td>
+                                        <td>${money(it.shop.perCapita)}</td>
+                                        <td>${escapeHtml(it.shop.openTime || '—')}</td>
+                                        <td>${escapeHtml(it.shop.address || '—')}</td>
+                                        <td>${escapeHtml(it.nearSpot || '')}</td>
+                                        <td>${it.distanceKm} km</td>
+                                    </tr>
+                                `).join('')}
+                            </table>
+                        </div>`;
+                    }).join('');
+            } catch (e) {
+                box.innerHTML = '<div class="empty">美食清单加载失败：' + escapeHtml(e.message) + '</div>';
+            }
+        }
+
+        renderNav();
+        requireLogin().then(load).catch(() => { });
+    </script>
+</body>
+
+</html>

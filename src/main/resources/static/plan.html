@@ -1,0 +1,617 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>行程详情 - 旅行方案智能规划</title>
+    <link rel="stylesheet" href="css/style.css">
+    <!-- 打印样式：导出 PDF 走浏览器打印，这里把按钮、导航、拖拽位都藏掉 -->
+    <style>
+        @media print {
+            .navbar,
+            .filters,
+            .modal-mask,
+            #toast-box,
+            .day-tail,
+            .ops {
+                display: none !important;
+            }
+
+            body {
+                background: #fff;
+            }
+
+            .card {
+                box-shadow: none;
+                border: 1px solid #ddd;
+                break-inside: avoid;
+            }
+
+            .container {
+                max-width: 100%;
+                padding: 0;
+            }
+
+            .day-block {
+                break-inside: avoid;
+            }
+        }
+    </style>
+</head>
+
+<body>
+    <div class="container">
+        <div id="head"></div>
+        <div id="conflicts"></div>
+        <div id="budget"></div>
+
+        <div class="filters">
+            <a class="btn ghost" id="link-foods" href="#">美食与贴士</a>
+            <a class="btn ghost" id="link-packing" href="#">打包清单</a>
+            <a class="btn ghost" id="link-map" href="#">地图路线</a>
+            <a class="btn ghost" id="link-share" href="#">分享与协作</a>
+            <div style="flex:1"></div>
+            <button class="btn gray" id="btn-fav">收藏</button>
+            <button class="btn gray" id="btn-regen">锁定后重新生成</button>
+            <button class="btn gray" id="btn-print">打印 / 导出 PDF</button>
+            <button class="btn gray" id="btn-ics">导出日历 .ics</button>
+            <button class="btn gray" id="btn-calendar">日历视图</button>
+            <button class="btn gray" id="btn-version">存一个版本</button>
+            <button class="btn gray" id="btn-versions">版本记录</button>
+        </div>
+
+        <div id="days"></div>
+        <div id="calendar" style="display:none"></div>
+
+        <!-- 行程评价（模块 9） -->
+        <div class="card">
+            <h3>这个行程怎么样</h3>
+            <div class="page-sub">走完（或者安排完）之后留个评价，后台能看到哪里不合理。</div>
+            <div style="display:flex;gap:6px;margin:10px 0" id="star-row">
+                <button class="btn small gray" data-star="1">★</button>
+                <button class="btn small gray" data-star="2">★★</button>
+                <button class="btn small gray" data-star="3">★★★</button>
+                <button class="btn small gray" data-star="4">★★★★</button>
+                <button class="btn small gray" data-star="5">★★★★★</button>
+            </div>
+            <div class="form-item">
+                <textarea id="fb-content" rows="3"
+                    placeholder="例如：第二天下午排得太满，老人跟不上"></textarea>
+            </div>
+            <button class="btn" id="btn-feedback">提交评价</button>
+            <div id="fb-list" style="margin-top:16px"></div>
+        </div>
+    </div>
+
+    <!-- 选景点弹窗（添加 / 替换共用） -->
+    <div class="modal-mask" id="pick-mask" style="display:none">
+        <div class="modal">
+            <h3 id="pick-title">选择景点</h3>
+            <div class="form-item">
+                <input type="text" id="pick-kw" placeholder="按名称筛选">
+            </div>
+            <div id="pick-list" style="max-height:340px;overflow:auto"></div>
+            <div class="foot">
+                <button class="btn gray" id="pick-cancel">取消</button>
+            </div>
+        </div>
+    </div>
+
+    <script src="js/app.js"></script>
+    <script>
+        const planId = query('id');
+        let detail = null;       // { plan, days, itemsByDay, conflicts }
+        let citySpots = [];      // 当前城市的景点，用于添加/替换
+        let dragItemId = null;   // 正在拖的条目
+        let pickMode = '';       // add / replace
+        let pickTargetId = null; // 替换时的目标条目
+
+        /* ---------- 加载 ---------- */
+
+        async function load() {
+            if (!planId) { location.href = 'my-plans.html'; return; }
+            try {
+                detail = await api('/api/plans/' + planId);
+                renderHead();
+                renderConflicts();
+                renderBudget();
+                renderDays();
+            } catch (e) {
+                document.getElementById('days').innerHTML =
+                    '<div class="empty">加载失败：' + escapeHtml(e.message) + '</div>';
+            }
+        }
+
+        async function loadCitySpots() {
+            if (citySpots.length || !detail) return;
+            try {
+                citySpots = await api('/api/cities/' + detail.plan.cityId + '/spots');
+            } catch (e) {
+                citySpots = [];
+            }
+        }
+
+        /* ---------- 头部 ---------- */
+
+        function renderHead() {
+            const p = detail.plan;
+            document.getElementById('head').innerHTML = `
+                <div class="card">
+                    <div style="display:flex;align-items:center;gap:12px;flex-wrap:wrap">
+                        <div class="page-title" style="margin:0">${escapeHtml(p.title)}</div>
+                        <span class="badge">${escapeHtml(p.cityName || '')}</span>
+                        ${p.fromCity ? `<span class="badge">从 ${escapeHtml(p.fromCity)} 出发</span>` : ''}
+                        <span class="badge">${escapeHtml(p.startDate || '')} 起</span>
+                        <span class="badge">${p.days} 天</span>
+                        <span class="badge">${p.people} 人</span>
+                        <span class="badge ${p.pace === '紧凑' ? 'orange' : 'green'}">${escapeHtml(p.pace || '标准')}</span>
+                        <div style="flex:1"></div>
+                        <button class="btn small gray" onclick="editTitle()">改标题</button>
+                    </div>
+                    <div style="margin-top:12px;color:#5c6673;font-size:13px">
+                        <b>生成依据：</b>${escapeHtml(p.reason || '（没有记录）')}
+                    </div>
+                </div>
+            `;
+            document.getElementById('link-foods').href = 'foods.html?planId=' + planId;
+            document.getElementById('link-packing').href = 'packing.html?planId=' + planId;
+            document.getElementById('link-map').href = 'map.html?planId=' + planId;
+            document.getElementById('link-share').href = 'share.html?planId=' + planId;
+            document.title = p.title + ' - 旅行方案智能规划';
+        }
+
+        async function editTitle() {
+            const old = detail.plan.title;
+            const val = prompt('新的标题', old);
+            if (val === null || !val.trim() || val.trim() === old) return;
+            try {
+                await api('/api/plans/' + planId + '/basic', {
+                    method: 'POST', body: { title: val.trim() }
+                });
+                toast('标题已改', 'ok');
+                load();
+            } catch (e) { showError(e); }
+        }
+
+        /* ---------- 冲突提示 ---------- */
+
+        function renderConflicts() {
+            const box = document.getElementById('conflicts');
+            const list = detail.conflicts || [];
+            if (!list.length) {
+                box.innerHTML = '<div class="tip ok">时间安排没有发现冲突。</div>';
+                return;
+            }
+            box.innerHTML = '<div class="tip warn"><b>发现 ' + list.length + ' 处可能的问题：</b><br>' +
+                list.map(c => '· ' + escapeHtml(c)).join('<br>') + '</div>';
+        }
+
+        /* ---------- 预算 ---------- */
+
+        function renderBudget() {
+            const p = detail.plan;
+            const total = (p.budgetTicket || 0) + (p.budgetFood || 0) + (p.budgetHotel || 0) + (p.budgetTransport || 0);
+            const over = p.budgetTotal && total > p.budgetTotal;
+            const box = document.getElementById('budget');
+            box.innerHTML = `
+                <div class="card">
+                    <div style="display:flex;align-items:center;margin-bottom:12px">
+                        <h3 style="margin:0">预算分配</h3>
+                        <div style="flex:1"></div>
+                        <button class="btn small gray" onclick="recalc()">按当前行程重算</button>
+                    </div>
+                    <div class="budget-grid">
+                        <div class="budget-cell"><div class="k">门票</div><div class="v">${money(p.budgetTicket)}</div></div>
+                        <div class="budget-cell"><div class="k">餐饮</div><div class="v">${money(p.budgetFood)}</div></div>
+                        <div class="budget-cell"><div class="k">住宿</div><div class="v">${money(p.budgetHotel)}</div></div>
+                        <div class="budget-cell"><div class="k">交通</div><div class="v">${money(p.budgetTransport)}</div></div>
+                        <div class="budget-cell ${over ? 'warn' : ''}">
+                            <div class="k">合计 / 预算</div>
+                            <div class="v">${money(total)} / ${money(p.budgetTotal)}</div>
+                        </div>
+                    </div>
+                    ${over ? '<div class="tip warn" style="margin-top:12px">合计已经超出预算 ' + money(total - p.budgetTotal) + '，可以删掉一些收费景点或换成便宜住宿。</div>' : ''}
+                </div>
+            `;
+        }
+
+        async function recalc() {
+            try {
+                await api('/api/plans/' + planId + '/budget/recalc', { method: 'POST' });
+                toast('预算已重算', 'ok');
+                load();
+            } catch (e) { showError(e); }
+        }
+
+        /* ---------- 每天的时间轴 ---------- */
+
+        function renderDays() {
+            const box = document.getElementById('days');
+            const days = detail.days || [];
+            if (!days.length) {
+                box.innerHTML = '<div class="empty">这个行程还没有内容</div>';
+                return;
+            }
+
+            box.innerHTML = days.map(d => {
+                const items = detail.itemsByDay[d.dayIndex] || [];
+                return `
+                <div class="day-block" data-day="${d.dayIndex}">
+                    <div class="day-head">
+                        <span>第 ${d.dayIndex} 天</span>
+                        <span class="note">${escapeHtml(d.planDate || '')} ${escapeHtml(d.note || '')}</span>
+                        <div style="flex:1"></div>
+                        <button class="btn small ghost" onclick="openPick('add', ${d.dayIndex}, null)">＋ 加景点</button>
+                    </div>
+                    ${items.map(it => itemHtml(it, d.dayIndex)).join('')}
+                    <div class="day-tail" data-day="${d.dayIndex}" style="height:34px;border-top:1px dashed #e4e8ef;color:#9aa4b2;font-size:12px;display:flex;align-items:center;padding:0 18px">
+                        拖到这里 = 放到这天最后
+                    </div>
+                </div>`;
+            }).join('');
+
+            bindDrag();
+        }
+
+        function itemHtml(it, dayIndex) {
+            const locked = it.locked === 1;
+            const time = it.startTime ? String(it.startTime).slice(0, 5) + ' - ' + String(it.endTime || '').slice(0, 5) : '';
+            let transport = '';
+            if (it.transportMinutes) {
+                transport = `（${escapeHtml(it.transportMode || '步行')} ${it.transportMinutes} 分钟）`;
+            }
+            return `
+            <div class="item ${locked ? 'locked' : ''}" draggable="${!locked}" data-id="${it.id}" data-day="${dayIndex}" data-seq="${it.seq}">
+                <div class="time">${time}</div>
+                <div class="main">
+                    <div class="name">
+                        ${escapeHtml(it.spotName || it.remark || '自由活动')}
+                        ${locked ? '<span class="badge orange">已锁定</span>' : ''}
+                        ${it.spotId ? '' : '<span class="badge">餐饮</span>'}
+                    </div>
+                    <div class="sub">
+                        ${it.durationMinutes ? '停留 ' + it.durationMinutes + ' 分钟' : ''}
+                        ${transport}
+                        ${escapeHtml(it.remark || '')}
+                    </div>
+                </div>
+                <div class="ops">
+                    ${it.spotId ? `<button class="btn small gray" onclick="openPick('replace', ${dayIndex}, ${it.id})">换一个</button>` : ''}
+                    ${it.spotId ? `<button class="btn small gray" onclick="editDuration(${it.id}, ${it.durationMinutes || 90})">改时长</button>` : ''}
+                    <button class="btn small gray" onclick="toggleLock(${it.id}, ${locked ? 0 : 1})">${locked ? '解锁' : '锁定'}</button>
+                    <button class="btn small danger" onclick="delItem(${it.id})">删</button>
+                </div>
+            </div>`;
+        }
+
+        /* ---------- 拖拽 ---------- */
+
+        function bindDrag() {
+            document.querySelectorAll('.item[draggable=true]').forEach(el => {
+                el.ondragstart = ev => {
+                    dragItemId = Number(el.dataset.id);
+                    el.classList.add('dragging');
+                    ev.dataTransfer.effectAllowed = 'move';
+                    // Firefox 需要设置数据才会触发拖拽
+                    ev.dataTransfer.setData('text/plain', el.dataset.id);
+                };
+                el.ondragend = () => {
+                    el.classList.remove('dragging');
+                    document.querySelectorAll('.drag-over').forEach(x => x.classList.remove('drag-over'));
+                };
+                el.ondragover = ev => {
+                    ev.preventDefault();
+                    el.classList.add('drag-over');
+                };
+                el.ondragleave = () => el.classList.remove('drag-over');
+                el.ondrop = async ev => {
+                    ev.preventDefault();
+                    el.classList.remove('drag-over');
+                    if (!dragItemId || dragItemId === Number(el.dataset.id)) return;
+                    // 插到目标条目前面（目标第几，就是新的第几）
+                    await moveTo(dragItemId, Number(el.dataset.day), Number(el.dataset.seq) || 1);
+                };
+            });
+
+            document.querySelectorAll('.day-tail').forEach(el => {
+                el.ondragover = ev => ev.preventDefault();
+                el.ondrop = async ev => {
+                    ev.preventDefault();
+                    if (!dragItemId) return;
+                    const day = Number(el.dataset.day);
+                    const count = (detail.itemsByDay[day] || []).length;
+                    await moveTo(dragItemId, day, count + 1);
+                };
+            });
+        }
+
+        async function moveTo(itemId, dayIndex, seq) {
+            try {
+                await api('/api/plans/' + planId + '/items/' + itemId + '/move', {
+                    method: 'POST', body: { dayIndex, seq }
+                });
+                await load();
+                toast('已调整顺序', 'ok');
+            } catch (e) {
+                showError(e);
+                dragItemId = null;
+            }
+        }
+
+        /* ---------- 条目操作 ---------- */
+
+        async function toggleLock(itemId, locked) {
+            try {
+                await api('/api/plans/' + planId + '/items/' + itemId + '/lock', {
+                    method: 'POST', body: { locked: !!locked }
+                });
+                load();
+            } catch (e) { showError(e); }
+        }
+
+        async function delItem(itemId) {
+            if (!confirm('删掉这个节点？')) return;
+            try {
+                await api('/api/plans/' + planId + '/items/' + itemId, { method: 'DELETE' });
+                toast('已删除', 'ok');
+                load();
+            } catch (e) { showError(e); }
+        }
+
+        /* ---------- 选景点 ---------- */
+
+        async function openPick(mode, dayIndex, itemId) {
+            pickMode = mode;
+            pickTargetId = itemId;
+            document.getElementById('pick-title').textContent =
+                mode === 'add' ? ('给第 ' + dayIndex + ' 天加景点') : '换成哪个景点？';
+            document.getElementById('pick-mask').style.display = '';
+            document.getElementById('pick-kw').value = '';
+            document.getElementById('pick-mask').dataset.day = dayIndex;
+            await loadCitySpots();
+            renderPickList('');
+        }
+
+        function renderPickList(kw) {
+            const box = document.getElementById('pick-list');
+            let list = citySpots;
+            if (kw) list = list.filter(s => (s.name || '').includes(kw));
+            if (!list.length) {
+                box.innerHTML = '<div class="empty">没有可选的景点</div>';
+                return;
+            }
+            box.innerHTML = list.map(s => `
+                <div style="padding:10px 4px;border-bottom:1px solid #f0f2f6;cursor:pointer"
+                     onclick="doPick(${s.id})">
+                    <div style="font-weight:600">${escapeHtml(s.name)}</div>
+                    <div style="font-size:12px;color:#9aa4b2">
+                        门票 ${s.ticketPrice ? money(s.ticketPrice) : '免费'} · 建议 ${s.suggestMinutes || 90} 分钟
+                    </div>
+                </div>
+            `).join('');
+        }
+
+        async function doPick(spotId) {
+            const day = Number(document.getElementById('pick-mask').dataset.day);
+            document.getElementById('pick-mask').style.display = 'none';
+            try {
+                if (pickMode === 'add') {
+                    await api('/api/plans/' + planId + '/items/add', {
+                        method: 'POST', body: { spotId, dayIndex: day }
+                    });
+                } else {
+                    await api('/api/plans/' + planId + '/items/' + pickTargetId + '/replace', {
+                        method: 'POST', body: { spotId }
+                    });
+                }
+                toast('已更新', 'ok');
+                load();
+            } catch (e) { showError(e); }
+        }
+
+        document.getElementById('pick-cancel').onclick = () => {
+            document.getElementById('pick-mask').style.display = 'none';
+        };
+        document.getElementById('pick-kw').addEventListener('input', e => {
+            renderPickList(e.target.value.trim());
+        });
+
+        /* ---------- 版本 ---------- */
+
+        document.getElementById('btn-version').onclick = async () => {
+            try {
+                await api('/api/plans/' + planId + '/versions', { method: 'POST' });
+                toast('已保存一个版本', 'ok');
+            } catch (e) { showError(e); }
+        };
+
+        document.getElementById('btn-versions').onclick = async () => {
+            try {
+                const list = await api('/api/plans/' + planId + '/versions');
+                if (!list.length) { toast('还没有保存过版本'); return; }
+                const lines = list.map(v =>
+                    `${v.id}  ${v.createdAt || ''}  ${v.note || ''}`
+                ).join('\n');
+                const id = prompt('输入要恢复的版本号（取消则不动）：\n\n' + lines);
+                if (!id) return;
+                await api('/api/plans/' + planId + '/versions/' + id + '/restore', { method: 'POST' });
+                toast('已恢复', 'ok');
+                load();
+            } catch (e) { showError(e); }
+        };
+
+        /* ---------- 改时长 / 重新生成 ---------- */
+
+        window.editDuration = async (itemId, current) => {
+            const input = prompt('这个景点打算逛多少分钟？（15 到 480）', current);
+            if (!input) return;
+            const minutes = Number(input);
+            if (!minutes || minutes < 15 || minutes > 480) {
+                toast('要在 15 到 480 分钟之间');
+                return;
+            }
+            try {
+                await api('/api/plans/' + planId + '/items/' + itemId + '/duration', {
+                    method: 'POST',
+                    body: { minutes }
+                });
+                toast('已改成 ' + minutes + ' 分钟，当天后面的时间顺延了', 'ok');
+                load();
+            } catch (e) { showError(e); }
+        };
+
+        document.getElementById('btn-regen').onclick = async () => {
+            if (!confirm('保留「已锁定」的景点不动，其余按你的偏好重新挑一遍，确定吗？')) return;
+            try {
+                await api('/api/plans/' + planId + '/regenerate', { method: 'POST' });
+                toast('已重新生成，锁定的那些没动', 'ok');
+                load();
+            } catch (e) { showError(e); }
+        };
+
+        /* ---------- 收藏 / 打印 ---------- */
+
+        function paintFavBtn(on) {
+            const btn = document.getElementById('btn-fav');
+            btn.textContent = on ? '已收藏' : '收藏';
+            btn.dataset.on = on ? '1' : '0';
+        }
+
+        async function loadFavState() {
+            try {
+                const r = await api('/api/favorites/check?targetType=PLAN&targetId=' + planId);
+                paintFavBtn(!!r.favorited);
+            } catch (e) {
+                paintFavBtn(false);
+            }
+        }
+
+        document.getElementById('btn-fav').onclick = async () => {
+            try {
+                const r = await api('/api/favorites', {
+                    method: 'POST',
+                    body: { targetType: 'PLAN', targetId: Number(planId) }
+                });
+                paintFavBtn(!!r.favorited);
+                toast(r.favorited ? '已收藏这个方案' : '已取消收藏');
+            } catch (e) { showError(e); }
+        };
+
+        document.getElementById('btn-print').onclick = () => {
+            toast('在打印窗口里选「另存为 PDF」就能导出');
+            setTimeout(() => window.print(), 400);
+        };
+
+        // 下载 .ics：手机日历、Outlook 都能直接导入
+        document.getElementById('btn-ics').onclick = () => {
+            window.location.href = '/api/plans/' + planId + '/calendar.ics';
+        };
+
+        // 日历视图：一天一格，出差错一眼看出来哪天塞太满（模块 7 的视图切换）
+        document.getElementById('btn-calendar').onclick = () => {
+            const cal = document.getElementById('calendar');
+            const daysBox = document.getElementById('days');
+            const btn = document.getElementById('btn-calendar');
+            if (cal.style.display === 'none') {
+                renderCalendar();
+                cal.style.display = '';
+                daysBox.style.display = 'none';
+                btn.textContent = '详情视图';
+            } else {
+                cal.style.display = 'none';
+                daysBox.style.display = '';
+                btn.textContent = '日历视图';
+            }
+        };
+
+        function renderCalendar() {
+            if (!detail) return;
+            const byDay = detail.itemsByDay || {};
+            const days = detail.days || [];
+            document.getElementById('calendar').innerHTML = `
+                <div class="card">
+                    <h3>日历视图</h3>
+                    <div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(180px,1fr));gap:10px;margin-top:10px">
+                        ${days.map(d => {
+                            const list = (byDay[d.dayIndex] || []).filter(it => it.spotId);
+                            const meals = (byDay[d.dayIndex] || []).filter(it => !it.spotId);
+                            return `
+                                <div style="border:1px solid #e4e8ef;border-radius:8px;padding:10px;background:#fbfcfe">
+                                    <div style="font-weight:600;font-size:13px">${d.planDate || ('第 ' + d.dayIndex + ' 天')}</div>
+                                    <div style="font-size:12px;color:#9aa4b2;margin-bottom:6px">
+                                        第 ${d.dayIndex} 天 · ${list.length} 个景点</div>
+                                    ${list.map(it => `<div style="font-size:12.5px;padding:2px 0">
+                                        ${escapeHtml(it.spotName || '')}
+                                        <span style="color:#9aa4b2">${it.startTime || ''}</span></div>`).join('')
+                                    || '<div style="font-size:12.5px;color:#9aa4b2">（空）</div>'}
+                                    ${meals.length ? `<div style="font-size:12px;color:#9aa4b2;margin-top:6px">
+                                        含 ${meals.length} 顿餐</div>` : ''}
+                                </div>`;
+                        }).join('')}
+                    </div>
+                </div>`;
+        }
+
+        /* ---------- 行程评价 ---------- */
+        let fbRating = 0;
+
+        document.querySelectorAll('#star-row button[data-star]').forEach(btn => {
+            btn.onclick = () => {
+                fbRating = Number(btn.dataset.star);
+                document.querySelectorAll('#star-row button[data-star]').forEach(b => {
+                    b.classList.toggle('gray', Number(b.dataset.star) > fbRating);
+                });
+            };
+        });
+
+        document.getElementById('btn-feedback').onclick = async () => {
+            if (!fbRating) { toast('先点个星级', 'error'); return; }
+            try {
+                await api('/api/plans/' + planId + '/feedback', {
+                    method: 'POST',
+                    body: {
+                        rating: fbRating,
+                        content: document.getElementById('fb-content').value
+                    }
+                });
+                toast('评价已提交', 'ok');
+                document.getElementById('fb-content').value = '';
+                fbRating = 0;
+                document.querySelectorAll('#star-row button[data-star]')
+                    .forEach(b => b.classList.add('gray'));
+                loadFeedback();
+            } catch (e) { showError(e); }
+        };
+
+        async function loadFeedback() {
+            const box = document.getElementById('fb-list');
+            try {
+                const list = await api('/api/plans/' + planId + '/feedback');
+                if (!list.length) {
+                    box.innerHTML = '<div class="empty">还没有人评价</div>';
+                    return;
+                }
+                box.innerHTML = list.map(f => `
+                    <div style="padding:8px 0;border-bottom:1px dashed #e4e8ef">
+                        <div style="font-size:13px">
+                            <b>${escapeHtml(f.nickname || ('用户 ' + f.user_id))}</b>
+                            <span style="color:#e8890c">${'★'.repeat(f.rating || 0)}</span>
+                        </div>
+                        <div style="font-size:13px;color:#3a4553;margin-top:3px">
+                            ${escapeHtml(f.content || '（没写内容）')}</div>
+                    </div>
+                `).join('');
+            } catch (e) {
+                box.innerHTML = '<div class="empty">加载失败</div>';
+            }
+        }
+
+        /* ---------- 启动 ---------- */
+
+        renderNav();
+        requireLogin().then(load).then(loadFavState).then(loadFeedback).catch(() => { });
+    </script>
+</body>
+
+</html>
